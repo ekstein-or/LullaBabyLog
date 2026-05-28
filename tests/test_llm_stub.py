@@ -151,11 +151,11 @@ async def test_response_to_tool_result_emits_text() -> None:
                 {
                     "type": "tool_result",
                     "tool_use_id": "t1",
-                    "content": '{"ok": true, "confirmation": "✓ Feed 130ml at 14:00 — Dad"}',
+                    "content": '{"ok": true, "confirmation": "✓ Feed 130 ml at 14:00, Dad."}',
                 }
             ],
         },
     ]
     res = await stub.complete(system="", messages=tool_use, tools=[])
     assert res.tool_calls == []
-    assert "Feed 130ml" in res.text
+    assert "Feed 130 ml" in res.text

@@ -126,9 +126,7 @@ def test_authorize_discovery_mode_rejects_with_signal_reason() -> None:
     """When no group is configured the bot accepts nothing but the rejection
     reason carries 'discovery' so the handler can log at INFO instead of DEBUG.
     """
-    decision = authorize(
-        -100, 22222222, allowed_chat_id=None, sender_map=SENDER_MAP
-    )
+    decision = authorize(-100, 22222222, allowed_chat_id=None, sender_map=SENDER_MAP)
     assert not decision.accepted
     assert "discovery" in decision.reason
 
@@ -169,7 +167,7 @@ async def test_known_user_known_chat_processed(deps: PipelineDeps) -> None:
     await on_text_message(update, ctx)
     update.effective_message.reply_text.assert_awaited_once()
     args, _kwargs = update.effective_message.reply_text.call_args
-    assert "Feed 130ml" in args[0]
+    assert "Feed 130 ml" in args[0]
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
 
 

@@ -186,34 +186,41 @@ async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
 
 _CONFIRMERS: dict[str, Callable[[StoredEvent, str], str]] = {
     "feed": lambda e, hhmm: _confirm_feed(e, hhmm),
-    "diaper": lambda e, hhmm: f"✓ Diaper {e.diaper} at {hhmm} — {e.logged_by}",
-    "sleep_start": lambda e, hhmm: f"✓ Sleep start at {hhmm} — {e.logged_by}",
-    "sleep_end": lambda e, hhmm: f"✓ Sleep end at {hhmm} — {e.logged_by}",
+    "diaper": lambda e, hhmm: f"✓ Diaper ({e.diaper}) at {hhmm}, {e.logged_by}.",
+    "sleep_start": lambda e, hhmm: f"✓ Sleep start at {hhmm}, {e.logged_by}.",
+    "sleep_end": lambda e, hhmm: f"✓ Sleep end at {hhmm}, {e.logged_by}.",
     "weight": lambda e, hhmm: _confirm_weight(e, hhmm),
-    "note": lambda e, hhmm: f"✓ Note at {hhmm} — {e.logged_by}",
+    "note": lambda e, hhmm: f"✓ Note at {hhmm}, {e.logged_by}.",
 }
 
 
 def _confirm_log(event: StoredEvent, tz: ZoneInfo) -> str:
+    """Seed phrasing for the deterministic confirmation.
+
+    Used verbatim by the test/stub provider and as the Obsidian-side
+    canonical line. The real model is allowed to lightly rephrase the
+    Telegram reply (e.g. into Hebrew) but cannot drop the numbers or
+    the time — those come back to it via ``ToolResult.data``.
+    """
     hhmm = event.ts.astimezone(tz).strftime("%H:%M")
     formatter = _CONFIRMERS.get(event.type)
     if formatter is None:
-        return f"✓ {event.type} at {hhmm} — {event.logged_by}"
+        return f"✓ {event.type} at {hhmm}, {event.logged_by}."
     return formatter(event, hhmm)
 
 
 def _confirm_weight(event: StoredEvent, hhmm: str) -> str:
     kg = (event.weight_g or 0) / 1000
-    return f"✓ Weight {kg:g}kg at {hhmm} — {event.logged_by}"
+    return f"✓ Weight {kg:g} kg at {hhmm}, {event.logged_by}."
 
 
 def _confirm_feed(event: StoredEvent, hhmm: str) -> str:
     if event.amount_ml is not None:
         ml_value = event.amount_ml
         ml: float | int = int(ml_value) if ml_value == int(ml_value) else ml_value
-        food = f" {event.food}" if event.food else ""
-        return f"✓ Feed {ml}ml{food} at {hhmm} — {event.logged_by}"
-    return f"✓ Feed ({event.food}) at {hhmm} — {event.logged_by}"
+        food = f" ({event.food})" if event.food else ""
+        return f"✓ Feed {ml} ml{food} at {hhmm}, {event.logged_by}."
+    return f"✓ Feed ({event.food}) at {hhmm}, {event.logged_by}."
 
 
 # --- query_log -------------------------------------------------------------
@@ -288,18 +295,24 @@ def _confirm_edit(old: StoredEvent, new: StoredEvent, tz: ZoneInfo) -> str:
     local = new.ts.astimezone(tz)
     hhmm = local.strftime("%H:%M")
     diffs: list[str] = []
-    for col in ("amount_ml", "food", "diaper", "weight_g", "note"):
+    for col, suffix in (
+        ("amount_ml", " ml"),
+        ("food", ""),
+        ("diaper", ""),
+        ("weight_g", " g"),
+        ("note", ""),
+    ):
         old_v = getattr(old, col)
         new_v = getattr(new, col)
         if old_v != new_v:
-            diffs.append(f"{col} {_render_value(old_v)} → {_render_value(new_v)}")
+            diffs.append(f"{_render_value(old_v)} → {_render_value(new_v)}{suffix}")
     if old.ts != new.ts:
         old_hhmm = old.ts.astimezone(tz).strftime("%H:%M")
         new_hhmm = new.ts.astimezone(tz).strftime("%H:%M")
-        diffs.append(f"ts {old_hhmm} → {new_hhmm}")
+        diffs.append(f"{old_hhmm} → {new_hhmm}")
     if not diffs:
-        return f"✓ {new.type} at {hhmm} unchanged"
-    return f"✓ updated {hhmm} {new.type}: {', '.join(diffs)}"
+        return f"✓ {new.type} at {hhmm} unchanged."
+    return f"Updated {hhmm} {new.type}: {', '.join(diffs)}."
 
 
 def _render_value(value: Any) -> str:

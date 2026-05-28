@@ -72,9 +72,10 @@ async def test_golden_path_feed(deps: PipelineDeps, tmp_path: Path) -> None:
     reply = await handle_message(
         chat_id=42, user_id=22222222, text="fed him 130ml of formula", deps=deps
     )
-    assert reply == "✓ Feed 130ml formula at 14:00 — Dad"
+    assert reply == "✓ Feed 130 ml (formula) at 14:00, Dad."
     assert deps.db.find_last_event("baby", "feed") is not None
     md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
+    # Obsidian mirror is unchanged — category emojis + canonical bullet shape.
     assert "Feed 130ml" in md
 
 

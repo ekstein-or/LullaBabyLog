@@ -42,7 +42,7 @@ async def test_log_event_happy_path(ctx: ToolContext) -> None:
         ctx,
     )
     assert res.ok
-    assert res.confirmation == "✓ Feed 130ml formula at 14:00 — Dad"
+    assert res.confirmation == "✓ Feed 130 ml (formula) at 14:00, Dad."
     assert ctx.db.find_last_event("baby", "feed") is not None
 
 

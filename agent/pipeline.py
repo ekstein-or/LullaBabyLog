@@ -31,7 +31,19 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_ITERATIONS = 3
 WORKING_MEMORY_CHAR_BUDGET = 16_000
 
-ERROR_REPLY = "⚠️ couldn't log that, try again"
+# Hard cap on the natural-language reply (one Telegram line, English or Hebrew).
+# Empirically ~50-70 tokens fits well under one mobile-screen line; the cap
+# also defends against the model going off-script with paragraphs.
+REPLY_MAX_TOKENS = 80
+
+ERROR_REPLY = "⚠️ couldn't save that — try again."
+
+# Inlined with every tool_result block so the voice doesn't drift across
+# multi-turn tool loops. Kept tight (one line) so it doesn't dominate context.
+_TURN_REMINDER = (
+    "Reminder: one short line. No follow-up unless truly unparseable. "
+    "No medical commentary. Reply in the same language as the user's last message."
+)
 
 
 @dataclass
@@ -65,11 +77,13 @@ async def handle_message(*, chat_id: int, user_id: int, text: str, deps: Pipelin
 
 async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: PipelineDeps) -> str:
     logged_by = deps.settings.SENDER_MAP.get(str(user_id), "Caregiver")
+    now_local = deps.clock.now().astimezone(deps.tz)
     prompt_ctx = PromptContext(
-        now_local=deps.clock.now().astimezone(deps.tz),
+        now_local=now_local,
         tz=deps.settings.TZ,
         sender_name=logged_by,
         baby=deps.settings.BABY_NAME,
+        first_event_today=_is_first_event_today(deps, now_local),
     )
     system_prompt = build_system_prompt(prompt_ctx)
 
@@ -93,6 +107,7 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
                 system=system_prompt,
                 messages=messages,
                 tools=TOOL_SCHEMAS,
+                max_tokens=REPLY_MAX_TOKENS,
             )
             if not response.tool_calls:
                 final_text = response.text or ""
@@ -100,6 +115,7 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
             any_tool_invoked = True
             messages.append(_assistant_blocks(response))
             tool_results_block = await _run_tool_calls(response.tool_calls, tool_ctx)
+            tool_results_block.append({"type": "text", "text": _TURN_REMINDER})
             messages.append({"role": "user", "content": tool_results_block})
         else:
             logger.warning("tool loop hit MAX_TOOL_ITERATIONS without final text")
@@ -160,6 +176,21 @@ def _tool_result_block(call_id: str, result: ToolResult) -> dict[str, Any]:
         "content": json.dumps(payload, default=str),
         "is_error": not result.ok,
     }
+
+
+def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
+    """Cheap signal the voice layer uses to pick a soft opener ('Morning.').
+
+    Counts rows in ``events`` whose local-day equals today. If zero, the
+    next event is the first of the day. Single indexed read; no extra LLM
+    call needed.
+    """
+    try:
+        events = deps.db.daily_summary(deps.settings.BABY_NAME, now_local.date(), deps.tz)
+    except Exception:  # never let the voice signal break the pipeline
+        logger.debug("first-of-day check failed; assuming not first", exc_info=True)
+        return False
+    return len(events) == 0
 
 
 def _persist_turn(db: Database, chat_id: int, user_text: str, assistant_text: str) -> None:

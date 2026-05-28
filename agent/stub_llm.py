@@ -283,15 +283,27 @@ def _render_after_tool(block: dict[str, Any]) -> str:
 
 
 def _render_query_data(data: dict[str, Any]) -> str:
+    """Stub-side rendering of a query result.
+
+    Matches the new voice: number first, context after, one short line.
+    The real model will produce its own phrasing from the same data; this
+    is the deterministic fallback the test suite asserts against.
+    """
     if "total_ml" in data:
-        date_str = data.get("date", "today")
-        return f"{int(data['total_ml'])}ml across {data.get('count', 0)} feeds on {date_str}"
+        count = data.get("count", 0)
+        plural = "feed" if count == 1 else "feeds"
+        return f"{int(data['total_ml'])} ml today across {count} {plural}."
+    if "type" in data and data.get("metric") == "time_since_last":
+        # Handled below via 'seconds'; left for forward-compat.
+        return ""
     if "seconds" in data and data["seconds"] is not None:
         return _format_duration(int(data["seconds"]))
     if "event" in data:
         return _format_last_event(data.get("event"))
     if "events" in data:
-        return f"{len(data['events'])} events on {data.get('date', 'today')}"
+        n = len(data["events"])
+        plural = "event" if n == 1 else "events"
+        return f"{n} {plural} on {data.get('date', 'today')}."
     return ""
 
 
@@ -299,15 +311,15 @@ def _format_duration(seconds: int) -> str:
     hours, rem = divmod(seconds, 3600)
     mins = rem // 60
     if hours:
-        return f"{hours}h {mins}m"
-    return f"{mins}m"
+        return f"Last feed was {hours}h {mins}m ago."
+    return f"Last feed was {mins}m ago."
 
 
 def _format_last_event(event: dict[str, Any] | None) -> str:
     if event is None:
-        return "no events yet."
+        return "No events yet."
     ts_text = (event.get("ts_local") or "")[:16].replace("T", " ")
-    return f"last {event.get('type')} at {ts_text} — {event.get('logged_by')}"
+    return f"Last {event.get('type')} at {ts_text}, {event.get('logged_by')}."
 
 
 __all__ = ["Rule", "StubLLMProvider"]
