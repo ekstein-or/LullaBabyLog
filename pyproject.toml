@@ -35,6 +35,26 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["agent"]
 
+[tool.uv]
+# Default to installing the dev extra on `uv sync` — keeps contributor
+# onboarding to a single command. Drop it with `uv sync --no-dev` if you
+# only want the runtime deps.
+default-groups = ["dev"]
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.3",
+  "pytest-asyncio==1.4.0",
+  "pytest-cov==7.0.0",
+  "freezegun==1.5.5",
+  "ruff==0.14.4",
+  "mypy==1.18.2",
+  "bandit==1.9.4",
+  "pip-audit==2.9.0",
+  "detect-secrets==1.5.0",
+  "pre-commit==4.3.0",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

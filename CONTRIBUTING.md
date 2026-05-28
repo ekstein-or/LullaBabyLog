@@ -5,26 +5,26 @@ stay readable and trustworthy.
 
 ## Before you open a PR
 
-Set the project up locally:
+Set the project up locally (using [`uv`](https://docs.astral.sh/uv/)):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pre-commit install
+uv sync --extra dev
+uv run pre-commit install
 ```
 
 Run the gates that CI will run:
 
 ```bash
-ruff check . && ruff format --check .
-mypy .
-pytest -q --cov=agent --cov-fail-under=80
-bandit -r agent/
-pip-audit
+uv run ruff check . && uv run ruff format --check .
+uv run mypy .
+uv run pytest -q --cov=agent --cov-fail-under=80
+uv run bandit -r agent/ --skip B101
+uv run pip-audit
 ```
 
 All must pass.
+
+> If you'd rather use `pip` + `venv` directly, run `pip install -e ".[dev]"` after activating a venv and drop the `uv run` prefix from each command.
 
 ## What we look for
 

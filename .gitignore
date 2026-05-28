@@ -16,8 +16,9 @@ data/
 vault/Baby Log/
 vault/.obsidian/
 
-# Python
+# Python / uv
 __pycache__/
+# Do NOT ignore uv.lock — it's the reproducible install.
 *.py[cod]
 *$py.class
 *.so

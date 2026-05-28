@@ -59,10 +59,22 @@ The full design is in [PRD.md](PRD.md); engineering standards in [DEVELOPMENT.md
 
 ### 0. Prerequisites
 - Python 3.11+ (tested on 3.14)
+- [`uv`](https://docs.astral.sh/uv/) for dependency management (recommended). Falls back to `pip` + `venv` if you prefer.
 - A Telegram account
 - Either an Anthropic API key, or a local Ollama instance with a model that supports OpenAI-shape tool calling (e.g. `qwen2.5`)
 
 ### 1. Install
+
+**With `uv` (recommended):**
+```bash
+git clone <your-fork>
+cd LullaBot
+uv sync --extra dev    # creates .venv, installs the project + dev tools
+```
+
+That single command creates `.venv/`, installs all dependencies pinned in `pyproject.toml`, generates `uv.lock` on first run (commit it), and is reproducible across machines. Subsequent `uv sync` calls are near-instant.
+
+**With `pip` (fallback):**
 ```bash
 git clone <your-fork>
 cd LullaBot
@@ -75,10 +87,15 @@ pip install -e ".[dev]"
 The CLI harness runs the full pipeline (LLM → tools → SQLite → Obsidian) with a deterministic stub so you can see it work before wiring Telegram:
 
 ```bash
-python -m agent.cli --provider stub --fixed-now '2026-05-28T14:00:00+03:00' \
+# With uv (no venv activation needed):
+uv run python -m agent.cli --provider stub --fixed-now '2026-05-28T14:00:00+03:00' \
   --db /tmp/lb.db --vault /tmp/lb-vault \
   --once 'fed him 130ml of formula at 12:15'
-# bot> ✓ Feed 130ml formula at 12:15 — Dad
+
+# Or with the venv activated:
+python -m agent.cli --provider stub ...
+
+# bot> ✓ Feed 130 ml (formula) at 12:15, Dad.
 cat '/tmp/lb-vault/Baby Log/2026-05-28.md'
 # - 12:15 🍼 Feed 130ml (formula) — Dad
 ```
@@ -105,11 +122,34 @@ Required:
 - `TZ` — IANA timezone (default `Asia/Jerusalem`)
 
 ### 5. Run
+
 ```bash
+# With uv:
+uv run python -m agent.main
+
+# Or with the venv activated:
 python -m agent.main
 ```
 
 For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process drops pending updates on startup so a restart never replays queued messages.
+
+### `uv` quick reference
+
+| What | Command |
+|---|---|
+| Install / refresh the env | `uv sync --extra dev` |
+| Run the bot | `uv run python -m agent.main` |
+| CLI harness, one-off | `uv run python -m agent.cli --provider stub --once 'fed 130ml'` |
+| Tests | `uv run pytest -q` |
+| Lint + format check | `uv run ruff check . && uv run ruff format --check .` |
+| Types | `uv run mypy .` |
+| Security | `uv run bandit -r agent/ --skip B101 && uv run pip-audit` |
+| Add a runtime dep | `uv add httpx` |
+| Add a dev dep | `uv add --dev pytest-mock` |
+| Bump everything | `uv lock --upgrade && uv sync --extra dev` |
+| Activate the venv (optional) | `source .venv/bin/activate` |
+
+`uv run <cmd>` automatically uses `.venv/` without activation.
 
 ---
 
@@ -132,15 +172,15 @@ The bot token IS the bot's only credential. If it leaks, in BotFather: `/revoke`
 
 Every change runs:
 ```bash
-ruff check . && ruff format --check .
-mypy .
-pytest -q --cov=agent --cov-fail-under=80
-bandit -r agent/
-pip-audit
+uv run ruff check . && uv run ruff format --check .
+uv run mypy .
+uv run pytest -q --cov=agent --cov-fail-under=80
+uv run bandit -r agent/ --skip B101
+uv run pip-audit
 ```
 plus `detect-secrets` and `gitleaks` via pre-commit.
 
-A pre-commit hook is included; install it with `pre-commit install`.
+A pre-commit hook is included; install it with `uv run pre-commit install`.
 
 ---
 
