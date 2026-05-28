@@ -270,7 +270,7 @@ def _run_metric(
 async def _do_edit_last(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     from agent.models import EditLastArgs  # noqa: PLC0415
 
-    args = EditLastArgs.model_validate(raw_args)
+    args = EditLastArgs.model_validate(raw_args, context={"now": ctx.clock.now()})
     last = ctx.db.find_last_event(ctx.baby, args.type)
     if last is None:
         return ToolResult(ok=False, error="no event to edit")

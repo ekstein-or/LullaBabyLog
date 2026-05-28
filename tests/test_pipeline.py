@@ -215,3 +215,32 @@ async def test_reply_never_contains_bot_token(deps: PipelineDeps) -> None:
         chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
     )
     assert "SECRET_TOKEN_DO_NOT_LEAK" not in reply
+
+
+async def test_concurrent_messages_same_chat_do_not_drop_obsidian_lines(
+    deps: PipelineDeps, tmp_path: Path
+) -> None:
+    """The per-chat lock must prevent obsidian read-modify-write races.
+
+    Without the lock, two concurrent appends snapshot the same file content,
+    each computes a merged version, and the second os.replace overwrites the
+    first — silently losing an event from the daily note. Adversarial review
+    flagged this as a BLOCKER; this test guards the fix.
+    """
+    import asyncio  # noqa: PLC0415
+
+    # Stagger timestamps so the dedupe window doesn't bracket them.
+    assert isinstance(deps.clock, FrozenClock)
+    deps.clock.set(NOW)
+    msg_a = handle_message(
+        chat_id=42, user_id=22222222, text="fed him 100ml at 8:00", deps=deps
+    )
+    msg_b = handle_message(
+        chat_id=42, user_id=11111111, text="fed him 150ml at 9:00", deps=deps
+    )
+    replies = await asyncio.gather(msg_a, msg_b)
+    assert all("Feed" in r for r in replies)
+    md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
+    assert "08:00" in md and "Feed 100ml" in md
+    assert "09:00" in md and "Feed 150ml" in md
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2

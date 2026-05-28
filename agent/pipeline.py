@@ -11,9 +11,10 @@ logged (without secrets).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,7 +34,7 @@ WORKING_MEMORY_CHAR_BUDGET = 16_000
 ERROR_REPLY = "⚠️ couldn't log that, try again"
 
 
-@dataclass(frozen=True)
+@dataclass
 class PipelineDeps:
     llm: LLMProvider
     db: Database
@@ -41,6 +42,17 @@ class PipelineDeps:
     settings: Settings
     clock: Clock
     tz: ZoneInfo
+    # PRD §2 mandates serial per-chat processing. A per-chat asyncio lock
+    # prevents two concurrent caregivers from racing the read-modify-write
+    # on the daily Obsidian note (and silently dropping an event).
+    _chat_locks: dict[int, asyncio.Lock] = field(default_factory=dict)
+
+    def chat_lock(self, chat_id: int) -> asyncio.Lock:
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._chat_locks[chat_id] = lock
+        return lock
 
 
 async def handle_message(
@@ -49,6 +61,13 @@ async def handle_message(
     text = text.strip()
     if not text:
         return ""
+    async with deps.chat_lock(chat_id):
+        return await _handle_message_locked(chat_id, user_id, text, deps)
+
+
+async def _handle_message_locked(
+    chat_id: int, user_id: int, text: str, deps: PipelineDeps
+) -> str:
     logged_by = deps.settings.SENDER_MAP.get(str(user_id), "Caregiver")
     prompt_ctx = PromptContext(
         now_local=deps.clock.now().astimezone(deps.tz),

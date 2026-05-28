@@ -110,18 +110,18 @@ class EditLastArgs(BaseModel):
     fields: dict[str, Any] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _whitelist_and_validate_fields(self) -> EditLastArgs:
+    def _whitelist_and_validate_fields(self, info: ValidationInfo) -> EditLastArgs:
         unknown = set(self.fields) - EDITABLE_FIELDS
         if unknown:
             raise ValueError(f"unknown editable fields: {sorted(unknown)}")
         # Defense in depth: re-validate field values by constructing a partial
         # LogEventArgs. We can't fully construct it without ``type`` and ``ts``,
         # so individually validate value shapes that affect DB columns.
-        _validate_edit_field_values(self.fields)
+        _validate_edit_field_values(self.fields, now=_now_from_context(info))
         return self
 
 
-def _validate_edit_field_values(fields: dict[str, Any]) -> None:
+def _validate_edit_field_values(fields: dict[str, Any], *, now: datetime | None) -> None:
     _check_numeric_range(fields, "amount_ml", 0, 2000)
     _check_numeric_range(fields, "weight_g", 0, 30000)
     if fields.get("diaper") is not None and fields["diaper"] not in ("wet", "dirty", "both"):
@@ -131,7 +131,7 @@ def _validate_edit_field_values(fields: dict[str, Any]) -> None:
     if "note" in fields and fields["note"] is not None and not isinstance(fields["note"], str):
         raise ValueError("note must be a string.")
     if "ts" in fields and fields["ts"] is not None:
-        _check_ts_field(fields["ts"])
+        _check_ts_field(fields["ts"], now=now)
 
 
 def _check_numeric_range(
@@ -144,7 +144,7 @@ def _check_numeric_range(
         raise ValueError(f"{key} must be in ({low_exclusive}, {high_inclusive}].")
 
 
-def _check_ts_field(value: Any) -> None:
+def _check_ts_field(value: Any, *, now: datetime | None) -> None:
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value)
@@ -158,6 +158,8 @@ def _check_ts_field(value: Any) -> None:
         raise ValueError("ts must be timezone-aware.")
     if parsed < MIN_PLAUSIBLE_TS:
         raise ValueError("ts is implausibly old.")
+    if now is not None and (parsed - now).total_seconds() > FUTURE_TS_SLACK_SECONDS:
+        raise ValueError("ts is more than 5 minutes in the future.")
 
 
 class StoredEvent(BaseModel):

@@ -91,7 +91,7 @@ class Harness:
         if update.effective_message.reply_text.call_args is None:
             return ""
         args, _ = update.effective_message.reply_text.call_args
-        return args[0]
+        return str(args[0])
 
     def daily_note(self) -> str:
         local = self.clock.now().astimezone(TZ).date()

@@ -202,6 +202,21 @@ async def test_edit_last_rejects_unknown_field(ctx: ToolContext) -> None:
     assert not res.ok
 
 
+async def test_edit_last_future_ts_rejected(ctx: ToolContext) -> None:
+    """A hallucinating model cannot vandalize an event with a far-future ts."""
+    await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 130, "food": "formula"},
+        ctx,
+    )
+    far_future = (NOW + timedelta(hours=1)).isoformat()
+    res = await dispatch_tool("edit_last", {"fields": {"ts": far_future}}, ctx)
+    assert not res.ok
+    # original event unchanged
+    last = ctx.db.find_last_event("baby", "feed")
+    assert last is not None and last.amount_ml == 130
+
+
 async def test_unknown_tool(ctx: ToolContext) -> None:
     res = await dispatch_tool("rm_rf", {}, ctx)
     assert not res.ok
