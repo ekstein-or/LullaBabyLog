@@ -189,13 +189,11 @@ async def test_silent_chatter_does_not_call_reply(deps: PipelineDeps) -> None:
 
 
 async def test_pipeline_raise_returns_error_reply(deps: PipelineDeps) -> None:
-    from agent.pipeline import ERROR_REPLY  # noqa: PLC0415
-
     assert isinstance(deps.llm, StubLLMProvider)
     deps.llm.raise_on_next = RuntimeError("unexpected")
     update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps)
     await on_text_message(update, ctx)
-    update.effective_message.reply_text.assert_awaited_once_with(ERROR_REPLY)
+    update.effective_message.reply_text.assert_awaited_once_with(deps.voice.error_reply)
 
 
 async def test_text_message_for_non_text_update_does_nothing(deps: PipelineDeps) -> None:
@@ -222,9 +220,7 @@ async def test_discovery_mode_logs_chat_and_user_ids_at_info(
 
 
 async def test_help_command_known_user_returns_english_text(deps: PipelineDeps) -> None:
-    update, ctx = _make_update_ctx(
-        chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps
-    )
+    update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps)
     await on_help(update, ctx)
     update.effective_message.reply_text.assert_awaited_once_with(HELP_TEXT_EN)
 
@@ -238,9 +234,7 @@ async def test_help_command_hebrew_input_returns_hebrew_text(deps: PipelineDeps)
 
 
 async def test_help_command_unauthorized_silent(deps: PipelineDeps) -> None:
-    update, ctx = _make_update_ctx(
-        chat_id=42, user_id=22222222, text="/help", deps=deps
-    )
+    update, ctx = _make_update_ctx(chat_id=42, user_id=22222222, text="/help", deps=deps)
     await on_help(update, ctx)
     update.effective_message.reply_text.assert_not_called()
 
@@ -262,9 +256,7 @@ async def test_start_command_hebrew_returns_hebrew_intro(deps: PipelineDeps) -> 
 
 
 async def test_start_command_unauthorized_silent(deps: PipelineDeps) -> None:
-    update, ctx = _make_update_ctx(
-        chat_id=42, user_id=22222222, text="/start", deps=deps
-    )
+    update, ctx = _make_update_ctx(chat_id=42, user_id=22222222, text="/start", deps=deps)
     await on_start(update, ctx)
     update.effective_message.reply_text.assert_not_called()
 

@@ -17,14 +17,16 @@ import pytest
 from pydantic import SecretStr
 
 from agent.clock import FrozenClock
-from agent.config import Settings
+from agent.config import Settings, load_runtime
 from agent.db import Database
 from agent.llm import LLMResponse
 from agent.models import StoredEvent
 from agent.obsidian import ObsidianWriter
-from agent.pipeline import REPLY_MAX_TOKENS, PipelineDeps, handle_message
+from agent.pipeline import PipelineDeps, handle_message
 from agent.prompts import PromptContext, build_system_prompt
 from agent.tools import _confirm_log
+
+REPLY_MAX_TOKENS = load_runtime().reply_max_tokens
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)

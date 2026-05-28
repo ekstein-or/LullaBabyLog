@@ -19,7 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
-from agent.config import Settings
+from agent.config import RuntimeConfig, Settings, VoiceConfig, load_runtime, load_voice
 from agent.db import Database
 from agent.llm import LLMError, LLMProvider, LLMResponse, ToolCall
 from agent.obsidian import ObsidianWriter
@@ -27,23 +27,6 @@ from agent.prompts import PromptContext, build_system_prompt
 from agent.tools import TOOL_SCHEMAS, ToolContext, ToolResult, dispatch_tool
 
 logger = logging.getLogger(__name__)
-
-MAX_TOOL_ITERATIONS = 3
-WORKING_MEMORY_CHAR_BUDGET = 16_000
-
-# Hard cap on the natural-language reply (one Telegram line, English or Hebrew).
-# Empirically ~50-70 tokens fits well under one mobile-screen line; the cap
-# also defends against the model going off-script with paragraphs.
-REPLY_MAX_TOKENS = 80
-
-ERROR_REPLY = "⚠️ couldn't save that — try again."
-
-# Inlined with every tool_result block so the voice doesn't drift across
-# multi-turn tool loops. Kept tight (one line) so it doesn't dominate context.
-_TURN_REMINDER = (
-    "Reminder: one short line. No follow-up unless truly unparseable. "
-    "No medical commentary. Reply in the same language as the user's last message."
-)
 
 
 @dataclass
@@ -54,6 +37,8 @@ class PipelineDeps:
     settings: Settings
     clock: Clock
     tz: ZoneInfo
+    voice: VoiceConfig = field(default_factory=load_voice)
+    runtime: RuntimeConfig = field(default_factory=load_runtime)
     # PRD §2 mandates serial per-chat processing. A per-chat asyncio lock
     # prevents two concurrent caregivers from racing the read-modify-write
     # on the daily Obsidian note (and silently dropping an event).
@@ -93,7 +78,7 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
         weight_g=profile.weight_g,
         height_cm=profile.height_cm,
     )
-    system_prompt = build_system_prompt(prompt_ctx)
+    system_prompt = build_system_prompt(prompt_ctx, deps.voice)
 
     history = _load_history(deps.db, chat_id, deps.settings.WORKING_MEMORY_TURNS)
     messages: list[dict[str, Any]] = [*history, {"role": "user", "content": text}]
@@ -105,17 +90,19 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
         tz=deps.tz,
         baby=deps.settings.BABY_NAME,
         logged_by=logged_by,
+        voice=deps.voice,
+        runtime=deps.runtime,
     )
 
     final_text = ""
     any_tool_invoked = False
     try:
-        for _ in range(MAX_TOOL_ITERATIONS):
+        for _ in range(deps.runtime.max_tool_iterations):
             response = await deps.llm.complete(
                 system=system_prompt,
                 messages=messages,
                 tools=TOOL_SCHEMAS,
-                max_tokens=REPLY_MAX_TOKENS,
+                max_tokens=deps.runtime.reply_max_tokens,
             )
             if not response.tool_calls:
                 final_text = response.text or ""
@@ -123,21 +110,24 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
             any_tool_invoked = True
             messages.append(_assistant_blocks(response))
             tool_results_block = await _run_tool_calls(response.tool_calls, tool_ctx)
-            tool_results_block.append({"type": "text", "text": _TURN_REMINDER})
+            tool_results_block.append({"type": "text", "text": deps.voice.turn_reminder})
             messages.append({"role": "user", "content": tool_results_block})
         else:
-            logger.warning("tool loop hit MAX_TOOL_ITERATIONS without final text")
-            final_text = ERROR_REPLY
+            logger.warning(
+                "tool loop hit max_tool_iterations=%d without final text",
+                deps.runtime.max_tool_iterations,
+            )
+            final_text = deps.voice.error_reply
     except LLMError:
         logger.warning("LLM error while handling message in chat=%s", chat_id)
-        return ERROR_REPLY
+        return deps.voice.error_reply
 
     # Silence rule: if no tool was invoked and the model returned empty text,
     # we say nothing AND do not persist anything into working memory.
     if not any_tool_invoked and not final_text:
         return ""
 
-    _persist_turn(deps.db, chat_id, text, final_text)
+    _persist_turn(deps.db, chat_id, text, final_text, deps.runtime.working_memory_char_budget)
     return final_text
 
 
@@ -201,17 +191,16 @@ def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
     return len(events) == 0
 
 
-def _persist_turn(db: Database, chat_id: int, user_text: str, assistant_text: str) -> None:
+def _persist_turn(
+    db: Database, chat_id: int, user_text: str, assistant_text: str, char_budget: int
+) -> None:
     db.append_working_memory(chat_id, "user", user_text)
     if assistant_text:
         db.append_working_memory(chat_id, "assistant", assistant_text)
-    db.trim_working_memory(chat_id, WORKING_MEMORY_CHAR_BUDGET)
+    db.trim_working_memory(chat_id, char_budget)
 
 
 __all__ = [
-    "ERROR_REPLY",
-    "MAX_TOOL_ITERATIONS",
-    "WORKING_MEMORY_CHAR_BUDGET",
     "PipelineDeps",
     "handle_message",
 ]

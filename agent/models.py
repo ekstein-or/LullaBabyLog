@@ -21,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 
+from agent.config import load_runtime, load_validation
+
 EventType = Literal["feed", "diaper", "sleep_start", "sleep_end", "weight", "note"]
 DiaperKind = Literal["wet", "dirty", "both"]
 Metric = Literal[
@@ -51,21 +53,20 @@ EDITABLE_FIELDS: frozenset[str] = frozenset(
 PROFILE_INTENT_FIELDS: frozenset[str] = frozenset(
     {"consent_to_name", "name_offer_declined", "optional_fields_offered"}
 )
-PROFILE_VALUE_FIELDS: frozenset[str] = frozenset(
-    {"name", "gender", "dob", "weight_g", "height_cm"}
-)
+PROFILE_VALUE_FIELDS: frozenset[str] = frozenset({"name", "gender", "dob", "weight_g", "height_cm"})
 PROFILE_ALLOWED_FIELDS: frozenset[str] = PROFILE_INTENT_FIELDS | PROFILE_VALUE_FIELDS
 
 ALLOWED_GENDERS: tuple[str, ...] = ("male", "female", "other")
-MIN_BABY_DOB = date_cls(2018, 1, 1)
-MAX_NAME_LENGTH = 60
-MIN_WEIGHT_G = 200.0
-MAX_WEIGHT_G_PROFILE = 30000.0
-MIN_HEIGHT_CM = 20.0
-MAX_HEIGHT_CM = 130.0
 
+# Policy bounds loaded from config/*.toml at import time. Tests that need
+# different bounds point ``LULLABOT_CONFIG_DIR`` at a fixture directory
+# before agent.models is first imported (see tests/conftest.py).
+_VALIDATION = load_validation()
+_RUNTIME = load_runtime()
+
+# Hard invariant — independent of the validation policy.
 MIN_PLAUSIBLE_TS = datetime(2000, 1, 1, tzinfo=UTC)
-FUTURE_TS_SLACK_SECONDS = 5 * 60
+FUTURE_TS_SLACK_SECONDS = _RUNTIME.future_ts_slack_seconds
 
 
 class LogEventArgs(BaseModel):
@@ -75,11 +76,29 @@ class LogEventArgs(BaseModel):
 
     type: EventType
     ts: AwareDatetime
-    amount_ml: float | None = Field(default=None, gt=0, le=2000)
+    amount_ml: float | None = Field(default=None, gt=0)
     food: str | None = Field(default=None, max_length=80)
     diaper: DiaperKind | None = None
-    weight_g: float | None = Field(default=None, gt=0, le=30000)
+    weight_g: float | None = Field(default=None, gt=0)
     note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("amount_ml")
+    @classmethod
+    def _amount_ml_in_range(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if value > _VALIDATION.amount_ml_max:
+            raise ValueError(f"amount_ml must be ≤ {_VALIDATION.amount_ml_max:g}.")
+        return value
+
+    @field_validator("weight_g")
+    @classmethod
+    def _weight_g_in_range(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if value > _VALIDATION.weight_g_event_max:
+            raise ValueError(f"weight_g must be ≤ {_VALIDATION.weight_g_event_max:g}.")
+        return value
 
     @field_validator("ts")
     @classmethod
@@ -141,8 +160,8 @@ class EditLastArgs(BaseModel):
 
 
 def _validate_edit_field_values(fields: dict[str, Any], *, now: datetime | None) -> None:
-    _check_numeric_range(fields, "amount_ml", 0, 2000)
-    _check_numeric_range(fields, "weight_g", 0, 30000)
+    _check_numeric_range(fields, "amount_ml", 0, _VALIDATION.amount_ml_max)
+    _check_numeric_range(fields, "weight_g", 0, _VALIDATION.weight_g_event_max)
     if fields.get("diaper") is not None and fields["diaper"] not in ("wet", "dirty", "both"):
         raise ValueError("diaper must be wet/dirty/both.")
     if "food" in fields and fields["food"] is not None and not isinstance(fields["food"], str):
@@ -249,12 +268,14 @@ def _validate_profile_field_values(fields: dict[str, Any]) -> None:
         _check_profile_dob(fields["dob"])
     if "weight_g" in fields and fields["weight_g"] is not None:
         v = fields["weight_g"]
-        if not isinstance(v, int | float) or v < MIN_WEIGHT_G or v > MAX_WEIGHT_G_PROFILE:
-            raise ValueError(f"weight_g must be in [{MIN_WEIGHT_G}, {MAX_WEIGHT_G_PROFILE}].")
+        lo, hi = _VALIDATION.weight_g_profile_min, _VALIDATION.weight_g_profile_max
+        if not isinstance(v, int | float) or v < lo or v > hi:
+            raise ValueError(f"weight_g must be in [{lo}, {hi}].")
     if "height_cm" in fields and fields["height_cm"] is not None:
         v = fields["height_cm"]
-        if not isinstance(v, int | float) or v < MIN_HEIGHT_CM or v > MAX_HEIGHT_CM:
-            raise ValueError(f"height_cm must be in [{MIN_HEIGHT_CM}, {MAX_HEIGHT_CM}].")
+        lo, hi = _VALIDATION.height_cm_min, _VALIDATION.height_cm_max
+        if not isinstance(v, int | float) or v < lo or v > hi:
+            raise ValueError(f"height_cm must be in [{lo}, {hi}].")
     for intent in PROFILE_INTENT_FIELDS:
         if intent in fields and not isinstance(fields[intent], bool):
             raise ValueError(f"{intent} must be a boolean.")
@@ -268,8 +289,8 @@ def _check_profile_name(value: Any) -> None:
     stripped = value.strip()
     if not stripped:
         raise ValueError("name must be non-empty.")
-    if len(stripped) > MAX_NAME_LENGTH:
-        raise ValueError(f"name must be <= {MAX_NAME_LENGTH} characters.")
+    if len(stripped) > _VALIDATION.name_max_length:
+        raise ValueError(f"name must be <= {_VALIDATION.name_max_length} characters.")
 
 
 def _check_profile_dob(value: Any) -> None:
@@ -285,8 +306,8 @@ def _check_profile_dob(value: Any) -> None:
     today = datetime.now(UTC).date()
     if parsed > today:
         raise ValueError("dob cannot be in the future.")
-    if parsed < MIN_BABY_DOB:
-        raise ValueError(f"dob must be on or after {MIN_BABY_DOB.isoformat()}.")
+    if parsed < _VALIDATION.min_baby_dob:
+        raise ValueError(f"dob must be on or after {_VALIDATION.min_baby_dob.isoformat()}.")
 
 
 class StoredEvent(BaseModel):

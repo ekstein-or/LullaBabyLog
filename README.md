@@ -51,7 +51,7 @@ Telegram group ⇄ python-telegram-bot (long polling)
 - Three LLM tools only: `log_event`, `query_log`, `edit_last`. The model never gets SQL or filesystem access.
 - Every tool-argument blob is validated through Pydantic before any write.
 
-The full design is in [PRD.md](PRD.md); engineering standards in [DEVELOPMENT.md](DEVELOPMENT.md); the always-loaded contract in [CLAUDE.md](CLAUDE.md).
+Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loaded agent contract in [CLAUDE.md](CLAUDE.md); the threat model in [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -168,6 +168,24 @@ The bot token IS the bot's only credential. If it leaks, in BotFather: `/revoke`
 
 ---
 
+## Tuning the voice
+
+Tone, forbidden phrases, confirmation strings, the `<voice>` and
+`<rules>` sections of the system prompt, the emoji used in the Obsidian
+mirror, the reply token cap, the dedupe window, and the validation
+range clamps all live as plain TOML under [`config/`](config/):
+
+- [`config/voice.toml`](config/voice.toml) — system prompt, voice/tonality, confirmation templates, emoji.
+- [`config/runtime.toml`](config/runtime.toml) — reply token cap, working-memory budget, dedupe window.
+- [`config/validation.toml`](config/validation.toml) — policy bounds on amounts, weight, height, name length, DOB floor.
+
+Edit, restart the process, done — no Python edits, no rebuild. Bump
+the `version` field in `voice.toml` when you ship a meaningful prompt
+change so the change is traceable. Override the config dir with
+`LULLABOT_CONFIG_DIR=/path/to/dir` (useful for A/B testing voices).
+
+---
+
 ## Quality gates
 
 Every change runs:
@@ -186,7 +204,7 @@ A pre-commit hook is included; install it with `uv run pre-commit install`.
 
 ## Security boundaries (briefly)
 
-LullaBot is open source and handles family health data; the security model is documented in [DEVELOPMENT.md §4](DEVELOPMENT.md). In short:
+LullaBot is open source and handles family health data; the threat model lives in [SECURITY.md](SECURITY.md). In short:
 
 1. **Authorization filter** — only `TELEGRAM_GROUP_ID` chat + `SENDER_MAP` senders are processed; everything else is dropped silently.
 2. **LLM output is untrusted** — Pydantic models enforce enums, ranges, and a +5-minute future-ts clamp on both `log_event` and `edit_last`.

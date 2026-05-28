@@ -1,0 +1,27 @@
+# LullaBot validation policy.
+#
+# Range clamps for the LLM tool-argument validators. These are policy
+# decisions ("what's a plausible feed?"), not invariants. Edit freely.
+# The hard invariant — timestamps must be >= 2000-01-01 — stays in code.
+
+# Per-event feed amount (millilitres).
+amount_ml_max = 2000.0
+
+# Per-event weight reading (grams). Wide range to accommodate a kitchen
+# scale slip.
+weight_g_event_max = 30000.0
+
+# Profile-level weight (grams). Narrower than the per-event bound.
+weight_g_profile_min = 200.0
+weight_g_profile_max = 30000.0
+
+# Profile-level height (centimetres).
+height_cm_min = 20.0
+height_cm_max = 130.0
+
+# Display-name length (characters, after stripping).
+name_max_length = 60
+
+# Earliest plausible date-of-birth. Anything before this is treated as
+# a typo in the year field.
+min_baby_dob = "2018-01-01"

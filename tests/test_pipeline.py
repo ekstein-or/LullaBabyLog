@@ -8,16 +8,14 @@ import pytest
 from pydantic import SecretStr
 
 from agent.clock import FrozenClock
-from agent.config import Settings
+from agent.config import Settings, load_voice
 from agent.db import Database
 from agent.llm import LLMError
 from agent.obsidian import ObsidianWriter
-from agent.pipeline import (
-    ERROR_REPLY,
-    PipelineDeps,
-    handle_message,
-)
+from agent.pipeline import PipelineDeps, handle_message
 from agent.stub_llm import StubLLMProvider
+
+ERROR_REPLY = load_voice().error_reply
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)

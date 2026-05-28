@@ -9,12 +9,15 @@ fallback to defaults.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tomllib
+from datetime import date as date_cls
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Mirrors python-dotenv's inline-comment rule: <space>#<anything>$ on an
@@ -152,3 +155,132 @@ class Settings(BaseSettings):
 
 def load_settings() -> Settings:
     return Settings()
+
+
+# ---- File-based configs (voice, runtime, validation) ---------------------
+#
+# Three TOML files under ``./config/`` (overridable via ``LULLABOT_CONFIG_DIR``)
+# hold the bot's tuning knobs: voice/tonality, runtime behaviour, and
+# validation policy. Loaded once at process startup; tests that need to
+# inject alternatives point the env var at a fixture directory.
+
+CONFIG_DIR_ENV = "LULLABOT_CONFIG_DIR"
+_DEFAULT_CONFIG_DIR = Path("config")
+_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"1.0"})
+
+
+class ConfirmationTemplates(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    feed_with_amount: str
+    feed_food_only: str
+    diaper: str
+    sleep_start: str
+    sleep_end: str
+    weight: str
+    note: str
+    generic: str
+    edit: str
+    edit_noop: str
+    duplicate_prefix: str
+
+
+class ProfileConfirmationTemplates(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name_consented: str
+    name_declined: str
+    optional_offered: str
+    fields_saved: str
+    generic: str
+
+
+class VoiceConfig(BaseModel):
+    """Tonality, prompt template, confirmation seeds, and category emojis."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: str
+    turn_reminder: str
+    error_reply: str
+    emoji: dict[str, str]
+    confirmation_templates: ConfirmationTemplates
+    profile_confirmation_templates: ProfileConfirmationTemplates
+    system_template: str
+
+    @field_validator("version")
+    @classmethod
+    def _supported_version(cls, value: str) -> str:
+        if value not in _SUPPORTED_VOICE_VERSIONS:
+            raise ValueError(
+                f"voice.toml version {value!r} unsupported; "
+                f"expected one of {sorted(_SUPPORTED_VOICE_VERSIONS)}."
+            )
+        return value
+
+
+class RuntimeConfig(BaseModel):
+    """Pipeline/orchestration knobs that do not affect the bot's voice."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reply_max_tokens: int = Field(gt=0, le=4096)
+    max_tool_iterations: int = Field(gt=0, le=10)
+    working_memory_char_budget: int = Field(gt=0)
+    dedupe_window_seconds: int = Field(ge=0, le=86_400)
+    future_ts_slack_seconds: int = Field(ge=0, le=86_400)
+    baby_log_subdir: str = Field(min_length=1)
+
+
+class ValidationConfig(BaseModel):
+    """Policy bounds enforced on LLM tool-call arguments."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    amount_ml_max: float = Field(gt=0)
+    weight_g_event_max: float = Field(gt=0)
+    weight_g_profile_min: float = Field(gt=0)
+    weight_g_profile_max: float = Field(gt=0)
+    height_cm_min: float = Field(gt=0)
+    height_cm_max: float = Field(gt=0)
+    name_max_length: int = Field(gt=0, le=512)
+    min_baby_dob: date_cls
+
+    @model_validator(mode="after")
+    def _ranges_well_formed(self) -> ValidationConfig:
+        if self.weight_g_profile_min >= self.weight_g_profile_max:
+            raise ValueError("weight_g_profile_min must be < weight_g_profile_max.")
+        if self.height_cm_min >= self.height_cm_max:
+            raise ValueError("height_cm_min must be < height_cm_max.")
+        return self
+
+
+def _config_dir() -> Path:
+    override = os.environ.get(CONFIG_DIR_ENV)
+    return Path(override) if override else _DEFAULT_CONFIG_DIR
+
+
+def _read_toml(name: str) -> dict[str, Any]:
+    path = _config_dir() / name
+    try:
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"config file missing: {path}. Set {CONFIG_DIR_ENV} to point at a "
+            f"directory containing voice.toml, runtime.toml, and validation.toml."
+        ) from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"malformed TOML in {path}: {exc}") from exc
+
+
+def load_voice() -> VoiceConfig:
+    return VoiceConfig.model_validate(_read_toml("voice.toml"))
+
+
+def load_runtime() -> RuntimeConfig:
+    return RuntimeConfig.model_validate(_read_toml("runtime.toml"))
+
+
+def load_validation() -> ValidationConfig:
+    return ValidationConfig.model_validate(_read_toml("validation.toml"))

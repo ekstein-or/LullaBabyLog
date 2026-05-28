@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from pydantic import SecretStr
 
 from agent.clock import FrozenClock, SystemClock
-from agent.config import Settings, load_settings
+from agent.config import Settings, load_runtime, load_settings, load_voice
 from agent.db import Database
 from agent.llm import LLMProvider, build_provider
 from agent.obsidian import ObsidianWriter
@@ -128,14 +128,30 @@ async def _run(args: argparse.Namespace) -> int:
     else:
         clock = SystemClock(tz)
 
+    voice = load_voice()
+    runtime = load_runtime()
     settings.VAULT_PATH.mkdir(parents=True, exist_ok=True)
-    (settings.VAULT_PATH / "Baby Log").mkdir(parents=True, exist_ok=True)
+    (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
     db = Database(settings.DB_PATH, clock)
     db.init_schema()
-    obsidian = ObsidianWriter(settings.VAULT_PATH, tz)
+    obsidian = ObsidianWriter(
+        settings.VAULT_PATH,
+        tz,
+        emoji=dict(voice.emoji),
+        baby_log_subdir=runtime.baby_log_subdir,
+    )
     llm = _build_llm(args, settings, clock, tz)
 
-    deps = PipelineDeps(llm=llm, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=tz)
+    deps = PipelineDeps(
+        llm=llm,
+        db=db,
+        obsidian=obsidian,
+        settings=settings,
+        clock=clock,
+        tz=tz,
+        voice=voice,
+        runtime=runtime,
+    )
 
     try:
         if args.once is not None:

@@ -17,22 +17,18 @@ from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from agent.config import load_runtime, load_voice
 from agent.models import StoredEvent
 
 _BodyFormatter = Callable[[StoredEvent], str]
 
-BABY_LOG_SUBDIR = "Baby Log"
-
-
-EMOJI: dict[str, str] = {
-    "feed": "🍼",
-    "sleep_start": "💤",
-    "sleep_end": "💤",
-    "diaper": "🧷",
-    "weight": "⚖️",
-    "note": "📝",
-}
-
+# Defaults sourced from config/*.toml at import time. Callers (including
+# tests) may override per-instance/per-call; the defaults keep call sites
+# concise.
+_RUNTIME = load_runtime()
+_VOICE = load_voice()
+DEFAULT_EMOJI: dict[str, str] = dict(_VOICE.emoji)
+DEFAULT_BABY_LOG_SUBDIR: str = _RUNTIME.baby_log_subdir
 
 _HHMM_RE = re.compile(r"^- (\d{2}):(\d{2}) ")
 
@@ -42,18 +38,27 @@ class PathConfinementError(Exception):
 
 
 class ObsidianWriter:
-    def __init__(self, vault_path: Path, tz: ZoneInfo) -> None:
+    def __init__(
+        self,
+        vault_path: Path,
+        tz: ZoneInfo,
+        *,
+        emoji: dict[str, str] | None = None,
+        baby_log_subdir: str | None = None,
+    ) -> None:
         self._vault_path = vault_path.expanduser().resolve()
         self._tz = tz
+        self._emoji = emoji if emoji is not None else DEFAULT_EMOJI
+        subdir = baby_log_subdir if baby_log_subdir is not None else DEFAULT_BABY_LOG_SUBDIR
         if not self._vault_path.exists():
             raise FileNotFoundError(f"VAULT_PATH does not exist: {self._vault_path}")
-        self._baby_log_root = (self._vault_path / BABY_LOG_SUBDIR).resolve()
+        self._baby_log_root = (self._vault_path / subdir).resolve()
         self._baby_log_root.mkdir(parents=True, exist_ok=True)
 
     def append_event(self, event: StoredEvent) -> None:
         local_day = event.ts.astimezone(self._tz).date()
         path = self._safe_note_path(local_day)
-        new_line = format_event_line(event, self._tz)
+        new_line = format_event_line(event, self._tz, self._emoji)
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         merged = _insert_line_sorted(existing, new_line)
         _atomic_write(path, merged)
@@ -61,8 +66,8 @@ class ObsidianWriter:
     def replace_line(self, old: StoredEvent, new: StoredEvent) -> None:
         old_day = old.ts.astimezone(self._tz).date()
         new_day = new.ts.astimezone(self._tz).date()
-        old_line = format_event_line(old, self._tz)
-        new_line = format_event_line(new, self._tz)
+        old_line = format_event_line(old, self._tz, self._emoji)
+        new_line = format_event_line(new, self._tz, self._emoji)
         if old_day == new_day:
             path = self._safe_note_path(old_day)
             existing = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -92,20 +97,21 @@ class ObsidianWriter:
         return candidate
 
 
-def daily_note_path(vault_path: Path, day: date) -> Path:
-    base = (vault_path / BABY_LOG_SUBDIR).resolve()
+def daily_note_path(vault_path: Path, day: date, *, baby_log_subdir: str | None = None) -> Path:
+    subdir = baby_log_subdir if baby_log_subdir is not None else DEFAULT_BABY_LOG_SUBDIR
+    base = (vault_path / subdir).resolve()
     candidate = (base / f"{day.isoformat()}.md").resolve()
     if candidate.parent != base:
         raise PathConfinementError(str(candidate))
     return candidate
 
 
-def format_event_line(event: StoredEvent, tz: ZoneInfo) -> str:
+def format_event_line(event: StoredEvent, tz: ZoneInfo, emoji: dict[str, str] | None = None) -> str:
     local = event.ts.astimezone(tz)
     hhmm = local.strftime("%H:%M")
-    emoji = EMOJI[event.type]
+    glyphs = emoji if emoji is not None else DEFAULT_EMOJI
     body = _event_body(event)
-    return f"- {hhmm} {emoji} {body} — {event.logged_by}"
+    return f"- {hhmm} {glyphs[event.type]} {body} — {event.logged_by}"
 
 
 def _format_feed_body(event: StoredEvent) -> str:
@@ -187,8 +193,6 @@ def _atomic_write(path: Path, content: str) -> None:
 
 
 __all__ = [
-    "BABY_LOG_SUBDIR",
-    "EMOJI",
     "ObsidianWriter",
     "PathConfinementError",
     "daily_note_path",

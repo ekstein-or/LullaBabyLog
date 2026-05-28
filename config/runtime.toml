@@ -1,0 +1,29 @@
+# LullaBot runtime configuration.
+#
+# Behavioral knobs that change how the pipeline orchestrates calls but do
+# not affect the bot's voice. Editing these does not require restarting
+# any external service — only the bot process itself.
+
+# Hard cap on the natural-language reply (one Telegram line). ~50–70 tokens
+# fits well under a mobile-screen line and defends against off-script
+# paragraphs.
+reply_max_tokens = 80
+
+# Maximum number of tool-call rounds per user message before the pipeline
+# gives up and replies with the configured error string.
+max_tool_iterations = 3
+
+# Working-memory budget in characters (not tokens). When the per-chat
+# history exceeds this, the oldest rows are dropped.
+working_memory_char_budget = 16000
+
+# Window during which a same-type event from a different caregiver is
+# flagged as a probable duplicate.
+dedupe_window_seconds = 300
+
+# Slack on event timestamps coming back from the LLM. Anything more than
+# this far in the future is rejected as a hallucination.
+future_ts_slack_seconds = 300
+
+# Sub-directory under VAULT_PATH where daily notes live.
+baby_log_subdir = "Baby Log"

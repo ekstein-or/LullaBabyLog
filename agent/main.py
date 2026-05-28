@@ -12,7 +12,7 @@ import sys
 from typing import Any
 
 from agent.clock import SystemClock
-from agent.config import Settings, load_settings
+from agent.config import Settings, load_runtime, load_settings, load_voice
 from agent.db import Database
 from agent.llm import build_provider
 from agent.obsidian import ObsidianWriter
@@ -59,13 +59,20 @@ def _configure_logging(settings: Settings) -> None:
 
 
 def build_deps(settings: Settings) -> PipelineDeps:
+    voice = load_voice()
+    runtime = load_runtime()
     tz = settings.tz_info()
     clock = SystemClock(tz)
     settings.VAULT_PATH.mkdir(parents=True, exist_ok=True)
-    (settings.VAULT_PATH / "Baby Log").mkdir(parents=True, exist_ok=True)
+    (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
     db = Database(settings.DB_PATH, clock)
     db.init_schema()
-    obsidian = ObsidianWriter(settings.VAULT_PATH, tz)
+    obsidian = ObsidianWriter(
+        settings.VAULT_PATH,
+        tz,
+        emoji=dict(voice.emoji),
+        baby_log_subdir=runtime.baby_log_subdir,
+    )
     llm = build_provider(
         provider=settings.LLM_PROVIDER,
         api_key=settings.ANTHROPIC_API_KEY,
@@ -73,7 +80,16 @@ def build_deps(settings: Settings) -> PipelineDeps:
         ollama_url=settings.OLLAMA_BASE_URL,
         ollama_model=settings.OLLAMA_MODEL,
     )
-    return PipelineDeps(llm=llm, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=tz)
+    return PipelineDeps(
+        llm=llm,
+        db=db,
+        obsidian=obsidian,
+        settings=settings,
+        clock=clock,
+        tz=tz,
+        voice=voice,
+        runtime=runtime,
+    )
 
 
 def main() -> int:

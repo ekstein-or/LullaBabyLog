@@ -18,9 +18,7 @@ publishing details. We will credit you in the changelog if you'd like.
 
 ## Threat model in brief
 
-LullaBot is a single-process local Telegram bot. The surfaces that matter
-are documented in [DEVELOPMENT.md §4](DEVELOPMENT.md). The headline
-guarantees:
+LullaBot is a single-process local Telegram bot. The headline guarantees:
 
 - Only messages from `TELEGRAM_GROUP_ID` whose sender is in `SENDER_MAP`
   are processed; everything else is dropped silently.

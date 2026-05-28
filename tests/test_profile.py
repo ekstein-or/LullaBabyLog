@@ -248,9 +248,7 @@ async def test_dispatch_sql_injection_in_name_is_safe(tmp_path: Path) -> None:
     profile = ctx.db.get_baby_profile("baby")
     assert profile.consented_name == payload
     # the table still exists
-    cur = ctx.db._conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name='baby_profiles'"
-    )
+    cur = ctx.db._conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='baby_profiles'")
     assert cur.fetchone()[0] == 1
 
 

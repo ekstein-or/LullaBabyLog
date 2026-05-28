@@ -145,9 +145,7 @@ async def test_capability_question_gets_capability_reply(question: str) -> None:
 
 async def test_capability_question_in_hebrew_gets_hebrew_reply() -> None:
     stub = _make()
-    res = await stub.complete(
-        system="", messages=_user("מה אפשר לעשות פה?"), tools=[]
-    )
+    res = await stub.complete(system="", messages=_user("מה אפשר לעשות פה?"), tools=[])
     assert res.tool_calls == []
     assert any("֐" <= ch <= "׿" for ch in res.text)
 

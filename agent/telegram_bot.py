@@ -25,7 +25,7 @@ from telegram.ext import (
     filters,
 )
 
-from agent.pipeline import ERROR_REPLY, PipelineDeps, handle_message
+from agent.pipeline import PipelineDeps, handle_message
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +104,7 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         reply = await handle_message(chat_id=chat.id, user_id=user.id, text=message.text, deps=deps)
     except Exception:
         logger.exception("pipeline crashed unexpectedly")
-        reply = ERROR_REPLY
+        reply = deps.voice.error_reply
 
     if reply:
         try:
@@ -140,12 +140,9 @@ HELP_TEXT_HE = (
     "תיקונים: 'בעצם זה היה 100'."
 )
 START_TEXT_EN = (
-    "Hi — tell me a feed, diaper, sleep or weight and I'll log it. "
-    "Send /help for the full list."
+    "Hi — tell me a feed, diaper, sleep or weight and I'll log it. Send /help for the full list."
 )
-START_TEXT_HE = (
-    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. שלחו /help לרשימה המלאה."
-)
+START_TEXT_HE = "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. שלחו /help לרשימה המלאה."
 
 
 async def on_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

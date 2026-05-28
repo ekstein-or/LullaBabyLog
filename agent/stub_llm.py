@@ -263,9 +263,7 @@ _HELP_RE = re.compile(
     r"what\s+is\s+this|עזרה)\s*[.?!]?\s*$",
     re.IGNORECASE,
 )
-_HELP_LOOSE_RE = re.compile(
-    r"(מה\s+אפשר\s+לעשות|איך\s+זה\s+עובד|מה\s+אתה\s+יודע)"
-)
+_HELP_LOOSE_RE = re.compile(r"(מה\s+אפשר\s+לעשות|איך\s+זה\s+עובד|מה\s+אתה\s+יודע)")
 
 
 def _text_carveout(text: str) -> str:
@@ -289,13 +287,9 @@ def _greeting_for(text: str) -> str:
 
 def _help_for(text: str) -> str:
     if _is_hebrew(text):
-        return (
-            "אני מתעד האכלות, חיתולים, שינה, משקל. "
-            "שאלו 'כמה היום?' או תקנו עם 'בעצם 100'."
-        )
+        return "אני מתעד האכלות, חיתולים, שינה, משקל. שאלו 'כמה היום?' או תקנו עם 'בעצם 100'."
     return (
-        "I log feeds, diapers, sleep, weight. "
-        "Ask 'how much today?' or correct with 'actually 100'."
+        "I log feeds, diapers, sleep, weight. Ask 'how much today?' or correct with 'actually 100'."
     )
 
 

@@ -322,8 +322,7 @@ class Database:
             now_iso = self._clock.now().isoformat()
             with self._conn:
                 cur = self._conn.execute(
-                    "INSERT INTO baby_profiles (baby_key, created_at, updated_at) "
-                    "VALUES (?, ?, ?)",
+                    "INSERT INTO baby_profiles (baby_key, created_at, updated_at) VALUES (?, ?, ?)",
                     (baby_key, now_iso, now_iso),
                 )
             profile_id = cur.lastrowid

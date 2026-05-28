@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -19,6 +19,14 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ValidationError
 
 from agent.clock import Clock
+from agent.config import (
+    ConfirmationTemplates,
+    RuntimeConfig,
+    VoiceConfig,
+    load_runtime,
+    load_validation,
+    load_voice,
+)
 from agent.db import Database
 from agent.models import (
     BabyProfile,
@@ -33,7 +41,10 @@ from agent.obsidian import ObsidianWriter, format_event_line
 
 logger = logging.getLogger(__name__)
 
-DEDUPE_WINDOW = timedelta(minutes=5)
+# Tool-schema bounds are *hints* to the model; the Pydantic validators in
+# agent.models are the enforced layer. They are pulled from the same config
+# so a maintainer who tightens the policy does not leave a stale hint here.
+_V = load_validation()
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -62,10 +73,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         '"at 2:15") against the current time in the system prompt.'
                     ),
                 },
-                "amount_ml": {"type": "number", "exclusiveMinimum": 0, "maximum": 2000},
+                "amount_ml": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": _V.amount_ml_max,
+                },
                 "food": {"type": "string", "maxLength": 80},
                 "diaper": {"type": "string", "enum": ["wet", "dirty", "both"]},
-                "weight_g": {"type": "number", "exclusiveMinimum": 0, "maximum": 30000},
+                "weight_g": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": _V.weight_g_event_max,
+                },
                 "note": {"type": "string", "maxLength": 500},
             },
             "required": ["type", "ts"],
@@ -117,10 +136,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": "object",
                     "description": (
                         "Allowed keys: name (string), gender ('male'|'female'|"
-                        "'other'), dob (YYYY-MM-DD), weight_g (number, 200-30000), "
-                        "height_cm (number, 20-130), consent_to_name (boolean), "
-                        "name_offer_declined (boolean), optional_fields_offered "
-                        "(boolean)."
+                        "'other'), dob (YYYY-MM-DD), weight_g (number, "
+                        f"{_V.weight_g_profile_min:g}-{_V.weight_g_profile_max:g}), "
+                        f"height_cm (number, {_V.height_cm_min:g}-{_V.height_cm_max:g}), "
+                        "consent_to_name (boolean), name_offer_declined (boolean), "
+                        "optional_fields_offered (boolean)."
                     ),
                 },
             },
@@ -160,6 +180,12 @@ class ToolContext:
     tz: ZoneInfo
     baby: str
     logged_by: str
+    voice: VoiceConfig = field(default_factory=load_voice)
+    runtime: RuntimeConfig = field(default_factory=load_runtime)
+
+    @property
+    def dedupe_window(self) -> timedelta:
+        return timedelta(seconds=self.runtime.dedupe_window_seconds)
 
 
 class ToolResult(BaseModel):
@@ -200,13 +226,13 @@ async def dispatch_tool(name: str, raw_args: dict[str, Any], ctx: ToolContext) -
 
 async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = LogEventArgs.model_validate(raw_args, context={"now": ctx.clock.now()})
-    duplicate = ctx.db.find_dedupe_candidate(ctx.baby, args.type, args.ts, DEDUPE_WINDOW)
+    duplicate = ctx.db.find_dedupe_candidate(ctx.baby, args.type, args.ts, ctx.dedupe_window)
     event = ctx.db.insert_event(baby=ctx.baby, logged_by=ctx.logged_by, args=args)
     ctx.obsidian.append_event(event)
-    confirmation = _confirm_log(event, ctx.tz)
+    confirmation = _confirm_log(event, ctx.tz, ctx.voice)
     if duplicate is not None:
-        confirmation = (
-            f"⚠ duplicate within 5 min (also logged by {duplicate.logged_by}) — {confirmation}"
+        confirmation = ctx.voice.confirmation_templates.duplicate_prefix.format(
+            old=duplicate.logged_by, new=confirmation
         )
     return ToolResult(
         ok=True,
@@ -215,17 +241,7 @@ async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
     )
 
 
-_CONFIRMERS: dict[str, Callable[[StoredEvent, str], str]] = {
-    "feed": lambda e, hhmm: _confirm_feed(e, hhmm),
-    "diaper": lambda e, hhmm: f"✓ Diaper ({e.diaper}) at {hhmm}, {e.logged_by}.",
-    "sleep_start": lambda e, hhmm: f"✓ Sleep start at {hhmm}, {e.logged_by}.",
-    "sleep_end": lambda e, hhmm: f"✓ Sleep end at {hhmm}, {e.logged_by}.",
-    "weight": lambda e, hhmm: _confirm_weight(e, hhmm),
-    "note": lambda e, hhmm: f"✓ Note at {hhmm}, {e.logged_by}.",
-}
-
-
-def _confirm_log(event: StoredEvent, tz: ZoneInfo) -> str:
+def _confirm_log(event: StoredEvent, tz: ZoneInfo, voice: VoiceConfig | None = None) -> str:
     """Seed phrasing for the deterministic confirmation.
 
     Used verbatim by the test/stub provider and as the Obsidian-side
@@ -233,25 +249,53 @@ def _confirm_log(event: StoredEvent, tz: ZoneInfo) -> str:
     Telegram reply (e.g. into Hebrew) but cannot drop the numbers or
     the time — those come back to it via ``ToolResult.data``.
     """
+    cfg = voice if voice is not None else load_voice()
     hhmm = event.ts.astimezone(tz).strftime("%H:%M")
-    formatter = _CONFIRMERS.get(event.type)
-    if formatter is None:
-        return f"✓ {event.type} at {hhmm}, {event.logged_by}."
-    return formatter(event, hhmm)
+    templates = cfg.confirmation_templates
+    common = {"hhmm": hhmm, "logged_by": event.logged_by}
+    builder = _SEED_BUILDERS.get(event.type)
+    if builder is not None:
+        return builder(event, common, templates)
+    return templates.generic.format(type=event.type, **common)
 
 
-def _confirm_weight(event: StoredEvent, hhmm: str) -> str:
+def _seed_feed(event: StoredEvent, common: dict[str, Any], templates: ConfirmationTemplates) -> str:
+    return _confirm_feed(event, common["hhmm"], templates)
+
+
+def _seed_weight(
+    event: StoredEvent, common: dict[str, Any], templates: ConfirmationTemplates
+) -> str:
     kg = (event.weight_g or 0) / 1000
-    return f"✓ Weight {kg:g} kg at {hhmm}, {event.logged_by}."
+    return templates.weight.format(kg=f"{kg:g}", **common)
 
 
-def _confirm_feed(event: StoredEvent, hhmm: str) -> str:
+def _seed_diaper(
+    event: StoredEvent, common: dict[str, Any], templates: ConfirmationTemplates
+) -> str:
+    return templates.diaper.format(diaper=event.diaper, **common)
+
+
+_SeedBuilder = Callable[[StoredEvent, dict[str, Any], ConfirmationTemplates], str]
+_SEED_BUILDERS: dict[str, _SeedBuilder] = {
+    "feed": _seed_feed,
+    "weight": _seed_weight,
+    "diaper": _seed_diaper,
+    "sleep_start": lambda _e, c, t: t.sleep_start.format(**c),
+    "sleep_end": lambda _e, c, t: t.sleep_end.format(**c),
+    "note": lambda _e, c, t: t.note.format(**c),
+}
+
+
+def _confirm_feed(event: StoredEvent, hhmm: str, templates: ConfirmationTemplates) -> str:
     if event.amount_ml is not None:
         ml_value = event.amount_ml
         ml: float | int = int(ml_value) if ml_value == int(ml_value) else ml_value
         food = f" ({event.food})" if event.food else ""
-        return f"✓ Feed {ml} ml{food} at {hhmm}, {event.logged_by}."
-    return f"✓ Feed ({event.food}) at {hhmm}, {event.logged_by}."
+        return templates.feed_with_amount.format(
+            ml=ml, food=food, hhmm=hhmm, logged_by=event.logged_by
+        )
+    return templates.feed_food_only.format(food=event.food, hhmm=hhmm, logged_by=event.logged_by)
 
 
 # --- query_log -------------------------------------------------------------
@@ -314,7 +358,7 @@ async def _do_edit_last(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
         return ToolResult(ok=False, error="no event to edit")
     updated = ctx.db.update_event(last.id, args.fields)
     ctx.obsidian.replace_line(last, updated)
-    confirmation = _confirm_edit(last, updated, ctx.tz)
+    confirmation = _confirm_edit(last, updated, ctx)
     return ToolResult(
         ok=True,
         confirmation=confirmation,
@@ -322,8 +366,8 @@ async def _do_edit_last(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
     )
 
 
-def _confirm_edit(old: StoredEvent, new: StoredEvent, tz: ZoneInfo) -> str:
-    local = new.ts.astimezone(tz)
+def _confirm_edit(old: StoredEvent, new: StoredEvent, ctx: ToolContext) -> str:
+    local = new.ts.astimezone(ctx.tz)
     hhmm = local.strftime("%H:%M")
     diffs: list[str] = []
     for col, suffix in (
@@ -338,12 +382,13 @@ def _confirm_edit(old: StoredEvent, new: StoredEvent, tz: ZoneInfo) -> str:
         if old_v != new_v:
             diffs.append(f"{_render_value(old_v)} → {_render_value(new_v)}{suffix}")
     if old.ts != new.ts:
-        old_hhmm = old.ts.astimezone(tz).strftime("%H:%M")
-        new_hhmm = new.ts.astimezone(tz).strftime("%H:%M")
+        old_hhmm = old.ts.astimezone(ctx.tz).strftime("%H:%M")
+        new_hhmm = new.ts.astimezone(ctx.tz).strftime("%H:%M")
         diffs.append(f"{old_hhmm} → {new_hhmm}")
+    templates = ctx.voice.confirmation_templates
     if not diffs:
-        return f"✓ {new.type} at {hhmm} unchanged."
-    return f"Updated {hhmm} {new.type}: {', '.join(diffs)}."
+        return templates.edit_noop.format(type=new.type, hhmm=hhmm)
+    return templates.edit.format(type=new.type, hhmm=hhmm, diffs=", ".join(diffs))
 
 
 def _render_value(value: Any) -> str:
@@ -378,7 +423,7 @@ async def _do_set_baby_profile(raw_args: dict[str, Any], ctx: ToolContext) -> To
     if not column_fields:
         return ToolResult(ok=False, error="set_baby_profile: nothing to update.")
     profile = ctx.db.upsert_baby_profile(ctx.baby, column_fields)
-    confirmation = _confirm_profile_update(profile, column_fields)
+    confirmation = _confirm_profile_update(profile, column_fields, ctx)
     return ToolResult(
         ok=True,
         confirmation=confirmation,
@@ -386,9 +431,7 @@ async def _do_set_baby_profile(raw_args: dict[str, Any], ctx: ToolContext) -> To
     )
 
 
-def _intent_fields_to_columns(
-    fields: dict[str, Any], now: datetime
-) -> dict[str, Any]:
+def _intent_fields_to_columns(fields: dict[str, Any], now: datetime) -> dict[str, Any]:
     """Translate the LLM-facing intent vocabulary into DB column updates.
 
     The model uses `name`, `consent_to_name`, `name_offer_declined`,
@@ -408,9 +451,7 @@ def _intent_fields_to_columns(
     if "weight_g" in fields:
         out["weight_g"] = float(fields["weight_g"]) if fields["weight_g"] is not None else None
     if "height_cm" in fields:
-        out["height_cm"] = (
-            float(fields["height_cm"]) if fields["height_cm"] is not None else None
-        )
+        out["height_cm"] = float(fields["height_cm"]) if fields["height_cm"] is not None else None
     if fields.get("consent_to_name") is True:
         name_value = fields.get("name")
         if not isinstance(name_value, str) or not name_value.strip():
@@ -429,14 +470,15 @@ def _intent_fields_to_columns(
     return out
 
 
-def _confirm_profile_update(profile: BabyProfile, diff: dict[str, Any]) -> str:
+def _confirm_profile_update(profile: BabyProfile, diff: dict[str, Any], ctx: ToolContext) -> str:
     """One-line seed; the model is free to rephrase but cannot drop facts."""
+    templates = ctx.voice.profile_confirmation_templates
     if "consented_name" in diff:
-        return f"✓ Got it — I'll call them {profile.consented_name} from now on."
+        return templates.name_consented.format(name=profile.consented_name)
     if "name_offer_declined_at" in diff:
-        return "✓ Noted — I won't use a name."
+        return templates.name_declined
     if "optional_fields_offered_at" in diff:
-        return "✓ Offered optional fields."
+        return templates.optional_offered
     parts: list[str] = []
     if "gender" in diff:
         parts.append(f"gender: {profile.gender}")
@@ -448,8 +490,8 @@ def _confirm_profile_update(profile: BabyProfile, diff: dict[str, Any]) -> str:
     if "height_cm" in diff:
         parts.append(f"height: {profile.height_cm:g} cm")
     if not parts:
-        return "✓ Profile updated."
-    return "✓ Saved " + ", ".join(parts) + "."
+        return templates.generic
+    return templates.fields_saved.format(parts=", ".join(parts))
 
 
 def _profile_payload(profile: BabyProfile) -> dict[str, Any]:
@@ -485,7 +527,6 @@ def _first_validation_message(exc: ValidationError) -> str:
 
 
 __all__ = [
-    "DEDUPE_WINDOW",
     "TOOL_SCHEMAS",
     "ToolContext",
     "ToolResult",
