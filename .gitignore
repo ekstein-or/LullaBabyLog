@@ -1,0 +1,48 @@
+# Secrets
+.env
+.env.local
+.env.*.local
+CLAUDE.local.md
+
+# Data and vault contents
+data/
+*.db
+*.db-shm
+*.db-wal
+vault/Baby Log/
+vault/.obsidian/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+*.egg
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Logs
+*.log
+logs/
