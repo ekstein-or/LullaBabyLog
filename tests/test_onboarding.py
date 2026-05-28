@@ -167,3 +167,118 @@ def test_handle_step_returns_none_when_no_active_setup(db: Database) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     assert handle_step(db, clock, voice, chat_id=42, text="anything") is None
+
+
+# --- DOB parser — multi-format -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "2026-05-18",
+        "2026/05/18",
+        "18.05.2026",
+        "18/05/2026",
+        "18-05-2026",
+        "05/18/2026",  # MM/DD fallback
+        "18 May 2026",
+        "May 18 2026",
+        "May 18, 2026",
+        "18 may 2026",
+    ],
+)
+def test_setup_accepts_dob_format(db: Database, raw: str) -> None:
+    voice = load_voice()
+    clock = FrozenClock(NOW)
+    start_setup(db, clock, voice, chat_id=42, hebrew=False)
+    handle_step(db, clock, voice, chat_id=42, text="Itai")
+    handle_step(db, clock, voice, chat_id=42, text="boy")
+    result = handle_step(db, clock, voice, chat_id=42, text=raw)
+    assert result is not None
+    # Advancing means the prompt has moved on to the weight step copy.
+    assert "weight" in result.reply.lower()
+    state = db.get_onboarding_state(42, "baby")
+    assert state is not None
+    assert state["step"] == "weight"
+    assert state["pending_dob"] == "2026-05-18"
+
+
+def test_setup_rejects_garbage_dob(db: Database) -> None:
+    voice = load_voice()
+    clock = FrozenClock(NOW)
+    start_setup(db, clock, voice, chat_id=42, hebrew=False)
+    handle_step(db, clock, voice, chat_id=42, text="Itai")
+    handle_step(db, clock, voice, chat_id=42, text="boy")
+    result = handle_step(db, clock, voice, chat_id=42, text="not a date")
+    assert result is not None
+    assert "didn't catch" in result.reply.lower() or "didn't catch" in result.reply
+
+
+# --- Weight parser — bare numbers default to kg --------------------------
+
+
+@pytest.mark.parametrize(
+    "raw,expected_g",
+    [
+        ("4", 4000),
+        ("4.2", 4200),
+        ("3.480", 3480),
+        ("3,480", 3480),  # comma decimal
+        ("4kg", 4000),
+        ("4.2kg", 4200),
+        ("4200g", 4200),
+        ('4 ק"ג', 4000),
+        ("4200 גרם", 4200),
+        ("4200", 4200),  # bare number > 50 → grams
+    ],
+)
+def test_setup_weight_parser(db: Database, raw: str, expected_g: int) -> None:
+    voice = load_voice()
+    clock = FrozenClock(NOW)
+    start_setup(db, clock, voice, chat_id=42, hebrew=False)
+    handle_step(db, clock, voice, chat_id=42, text="Itai")
+    handle_step(db, clock, voice, chat_id=42, text="boy")
+    handle_step(db, clock, voice, chat_id=42, text="skip")
+    result = handle_step(db, clock, voice, chat_id=42, text=raw)
+    assert result is not None
+    state = db.get_onboarding_state(42, "baby")
+    assert state is not None
+    assert state["step"] == "height"
+    assert state["pending_weight_g"] == float(expected_g)
+
+
+# --- Finalize survives mirror failure ------------------------------------
+
+
+def test_finalize_completes_even_when_mirror_raises(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A vault write failure during finalize must not leave setup half-done.
+
+    Regression: the live transcript showed the user answering "No" to
+    twins after an unwritable vault path, the setup never replied, and
+    the user fell through to the pipeline. The profile must persist and
+    the StepResult must come back.
+    """
+    voice = load_voice()
+    clock = FrozenClock(NOW)
+    from agent.obsidian import ObsidianWriter  # noqa: PLC0415
+
+    (tmp_path / "vault" / "Baby Log").mkdir(parents=True)
+    obsidian = ObsidianWriter(tmp_path / "vault", TZ)
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("simulated vault write failure")
+
+    monkeypatch.setattr(obsidian, "write_profile", _boom)
+    start_setup(db, clock, voice, chat_id=42, hebrew=False, obsidian=obsidian, tz=TZ)
+    for ans in ("Itai", "boy", "skip", "skip", "skip"):
+        handle_step(db, clock, voice, chat_id=42, text=ans, obsidian=obsidian, tz=TZ)
+    # The twins answer must still finalize even though write_profile blows up.
+    result = handle_step(db, clock, voice, chat_id=42, text="no", obsidian=obsidian, tz=TZ)
+    assert result is not None
+    assert result.done is True
+    assert not has_active_setup(db, 42)
+    profile = db.get_baby_profile("baby")
+    assert profile.consented_name == "Itai"
+    assert profile.setup_complete_at is not None

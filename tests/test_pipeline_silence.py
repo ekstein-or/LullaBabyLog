@@ -58,6 +58,40 @@ def test_normalize_reply_collapses_silent_markers(raw: str) -> None:
 @pytest.mark.parametrize(
     "raw",
     [
+        "(No response — this is silent chatter unrelated to baby care logging.)",
+        "No output needed — waiting for the next log entry or question.",
+        "(staying silent)",
+        "Nothing to log here.",
+        "Nothing to add.",
+        "Nothing to say.",
+        "no response",
+        "(No response)",
+        "No reply needed.",
+        "Waiting for the next entry.",
+        "Silent chatter — no log entry.",
+        "This is silent chatter; staying quiet.",
+    ],
+)
+def test_normalize_reply_collapses_meta_prose(raw: str) -> None:
+    assert normalize_reply(raw) == ""
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # Meta phrase but with real data — let it through.
+        "Nothing to log between 14:00 and 15:00 🍼",
+        "No output today — last feed was 130 ml at 14:00.",
+        "Waiting for the next 130 ml feed; last one at 14:00 🍼",
+    ],
+)
+def test_normalize_reply_preserves_meta_phrase_with_data(raw: str) -> None:
+    assert normalize_reply(raw) == raw.strip()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
         "130 ml at 14:00, Dad 🍼",
         "130 ml (formula) at 14:00, Dad 🍼",
         "Got it.",

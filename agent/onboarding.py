@@ -74,7 +74,7 @@ _CANCEL_TOKENS: frozenset[str] = frozenset({"/cancel", "cancel", "stop", "בטל
 _YES_TOKENS: frozenset[str] = frozenset({"yes", "y", "yep", "כן", "yeah"})
 _NO_TOKENS: frozenset[str] = frozenset({"no", "n", "nope", "לא"})
 
-_WEIGHT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|ק\"?ג|גרם|ק\"?ג\.?)", re.IGNORECASE)
+_WEIGHT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|ק\"?ג|גרם)?", re.IGNORECASE)
 _HEIGHT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(cm|m|ס\"?מ|מטר)?", re.IGNORECASE)  # noqa: RUF001
 _GENDER_TOKENS = {
     "boy": "male",
@@ -524,7 +524,19 @@ def _persist_pending_to_profile(
         column_fields.update(_intent_fields_to_columns(args.fields, clock.now()))
     old_profile = db.get_baby_profile(baby_key)
     db.upsert_baby_profile(baby_key, column_fields)
-    _mirror_after_finalize(db, clock, baby_key, old_profile)
+    # The Obsidian mirror is best-effort. A vault-permission / disk error
+    # must NOT prevent setup from finalizing — the profile already lives
+    # in SQLite at this point, and dropping the user back to "Didn't
+    # catch that" because the mirror failed is far worse UX than a missed
+    # markdown write that the operator can replay later.
+    try:
+        _mirror_after_finalize(db, clock, baby_key, old_profile)
+    except Exception:
+        logger.exception(
+            "profile mirror failed during /setup finalize for baby_key=%s; "
+            "setup is still complete in SQLite",
+            baby_key,
+        )
 
 
 def _mirror_after_finalize(
@@ -657,15 +669,46 @@ def _normalize_gender(text: str) -> str | None:
     return gender
 
 
+_DOB_FORMATS: tuple[str, ...] = (
+    "%Y-%m-%d",
+    "%Y/%m/%d",
+    "%d.%m.%Y",
+    "%d/%m/%Y",
+    "%d-%m-%Y",
+    "%m/%d/%Y",
+    "%m-%d-%Y",
+    "%d %B %Y",
+    "%B %d %Y",
+    "%B %d, %Y",
+    "%d %b %Y",
+    "%b %d %Y",
+    "%b %d, %Y",
+)
+
+
 def _normalize_dob(text: str) -> date_cls | None:
+    """Accept several common date formats.
+
+    Order matters: DD/MM is tried before MM/DD so 18/05/2026 parses as
+    May 18 (Israeli convention) and 05/18/2026 falls through to MM/DD.
+    English month names ("18 may 2026", "may 18 2026") are also OK.
+    """
     cleaned = text.strip()
-    try:
-        return date_cls.fromisoformat(cleaned)
-    except ValueError:
-        return None
+    for fmt in _DOB_FORMATS:
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _normalize_weight_g(text: str) -> float | None:
+    """Parse weight into grams.
+
+    Accepts kg, g, Hebrew ק"ג / גרם, or no unit at all. With no unit,
+    values under 50 are treated as kg (typical baby weight in kg) and
+    >= 50 as grams (typical baby weight in grams).
+    """
     match = _WEIGHT_RE.search(text)
     if match is None:
         return None
@@ -674,13 +717,14 @@ def _normalize_weight_g(text: str) -> float | None:
         value = float(value_raw)
     except ValueError:
         return None
-    unit = match.group(2) or "kg"
-    unit_lc = unit.lower().replace('"', "")
+    unit_lc = (match.group(2) or "").lower().replace('"', "")
     if unit_lc in ("kg", "קג"):
         return value * 1000
     if unit_lc in ("g", "גרם"):
         return value
-    return value * 1000  # default to kg
+    # Bare number: default by magnitude. A "4" or "3.480" is almost
+    # certainly kg; a "4200" or "3480" is grams.
+    return value * 1000 if value < 50 else value
 
 
 def _normalize_height_cm(text: str) -> float | None:

@@ -8,7 +8,7 @@
 # Bump `version` when you ship a meaningful change; the pipeline logs it
 # with every turn so prompt regressions are traceable.
 
-version = "2.3"
+version = "2.4"
 
 # Surfaces on a hard tool-loop failure or a provider error.
 error_reply = "Hmm, that didn't save — mind trying again in a moment?"
@@ -42,6 +42,7 @@ never_do = [
   "Never pattern-spot unprompted ('you seem stressed', 'you've been feeding more often today this week'). Only comment on patterns when the caregiver explicitly asks via query_log.",
   "Never ask a follow-up question when a sensible inference will do. State the assumption inline ('assuming today, 14:00') instead of asking 'when?'.",
   "Never claim a limitation that isn't real. The baby profile sits in the <context> block of THIS prompt — when asked, just answer from it. Do not say 'I can't read the profile in chat' or 'that's a limitation on my end'. Do not redirect the caregiver to a slash command for information you already have.",
+  "Never write prose describing your own silence. When the rule says 'produce no output', send ZERO characters. Do not write '(No response — this is silent chatter unrelated to baby care logging.)' or 'No output needed — waiting for the next log entry or question.' or '(staying silent)' or any meta-comment about what you're doing. The user sees every character you emit. Silence means an empty message.",
 ]
 
 # Time-of-day calibration, in words. Embedded into the prompt verbatim.
@@ -487,9 +488,9 @@ generic = "Profile updated ✏️"
 [setup.en]
 intro = "Hey — let's set up the baby's profile. What's their name? (Or say 'skip'.)"
 gender = "Lovely{name_suffix}. Boy, girl, or other? (Or skip.)"
-dob = "When were they born? (YYYY-MM-DD, or skip.)"
-weight = "Current weight? (e.g. 4.2kg, or skip.)"
-height = "Current height? (e.g. 53cm, or skip.)"
+dob = "When were they born? (e.g. 2026-05-18 or 18/05/2026, or skip.)"
+weight = "Current weight? (e.g. 4.2 or 4.2kg, or skip.)"
+height = "Current height? (e.g. 53 or 53cm, or skip.)"
 twins = "Twins? (yes / no)"
 twin_intro = "Great — and the second baby's name? (Or skip.)"
 done = "All set. Want to change anything, just say /profile."
@@ -501,9 +502,9 @@ unrecognized = "Didn't catch that — try a one-word answer, or 'skip'."
 [setup.he]
 intro = "היי — בואו נגדיר את הפרופיל של התינוק. מה השם? (או 'דלג'.)"
 gender = "יופי{name_suffix}. בן, בת, או אחר? (או 'דלג'.)"
-dob = "מתי הוא נולד? (YYYY-MM-DD, או 'דלג'.)"
-weight = "משקל נוכחי? (למשל 4.2 ק\"ג, או 'דלג'.)"
-height = "גובה נוכחי? (למשל 53 ס\"מ, או 'דלג'.)"
+dob = "מתי הוא נולד? (למשל 2026-05-18 או 18/05/2026, או 'דלג'.)"
+weight = "משקל נוכחי? (למשל 4.2 או 4.2 ק\"ג, או 'דלג'.)"
+height = "גובה נוכחי? (למשל 53 או 53 ס\"מ, או 'דלג'.)"
 twins = "תאומים? (כן / לא)"
 twin_intro = "מעולה — ומה השם של התינוק השני? (או 'דלג'.)"
 done = "הכל מוגדר. רוצים לשנות משהו? פשוט /profile."

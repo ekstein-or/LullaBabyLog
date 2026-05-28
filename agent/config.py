@@ -166,7 +166,7 @@ def load_settings() -> Settings:
 
 CONFIG_DIR_ENV = "LULLABOT_CONFIG_DIR"
 _DEFAULT_CONFIG_DIR = Path("config")
-_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"2.0", "2.1", "2.2", "2.3"})
+_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"2.0", "2.1", "2.2", "2.3", "2.4"})
 
 
 class ConfirmationTemplates(BaseModel):

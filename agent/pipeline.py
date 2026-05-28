@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -179,7 +180,7 @@ def _tool_result_block(call_id: str, result: ToolResult) -> dict[str, Any]:
     }
 
 
-# Substrings the model has historically produced when it tried to "say
+# Short tokens the model has historically produced when it tried to "say
 # nothing" but ended up echoing a placeholder. Stripping these makes the
 # silence rule robust to small prompt-following slips.
 _SILENT_MARKERS: frozenset[str] = frozenset(
@@ -190,9 +191,28 @@ _SILENT_MARKERS: frozenset[str] = frozenset(
         "empty",
         "no reply",
         "no output",
+        "no response",
         "n/a",
+        "(no response)",
+        "(no output)",
     }
 )
+
+# Phrases the model has been observed producing when it tries to describe
+# its silence rather than be silent. If the reply contains any of these
+# AND lacks data signals (numbers, times, category emoji) it's treated
+# as silence on the wire.
+_SILENT_PROSE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bno\s+(?:response|reply|output|message)\b", re.IGNORECASE),
+    re.compile(r"\bno\s+output\s+needed\b", re.IGNORECASE),
+    re.compile(r"\bsilent\s+chatter\b", re.IGNORECASE),
+    re.compile(r"\bwaiting\s+for\s+(?:the\s+)?next\b", re.IGNORECASE),
+    re.compile(r"\bstaying\s+(?:silent|quiet)\b", re.IGNORECASE),
+    re.compile(r"\bnothing\s+to\s+(?:say|log|add)\b", re.IGNORECASE),
+)
+
+# Emoji that mean "this is real data, not a meta-comment".
+_DATA_EMOJI: frozenset[str] = frozenset({"🍼", "💤", "🧷", "💩", "⚖️", "📝", "☕", "🌙"})
 
 # Characters we strip from the *ends* of the model's reply when checking
 # for an effectively-silent payload. We do NOT strip these from the
@@ -201,23 +221,42 @@ _WRAPPER_CHARS = "\"'`“”‘’«»()[]{}<> \t\r\n"  # noqa: RUF001
 
 
 def normalize_reply(text: str) -> str:
-    """Map quote-only / placeholder replies back to the empty string.
+    """Map quote-only / placeholder / meta-prose replies back to the empty string.
 
-    The system prompt tells the model "produce no output", but earlier
-    versions phrased this as "reply with the EMPTY string" and the
-    model dutifully wrote out the two characters ``""``. We strip any
-    wrapping quotes / parens / whitespace and recognise a small set of
-    silent markers so a future regression still surfaces as silence on
-    the wire.
+    Two classes of false-output the model has historically produced:
+
+    1. Quoted placeholders like ``""``, ``(silent)``, ``[empty]``. Caught
+       by stripping wrapper chars and matching against `_SILENT_MARKERS`.
+    2. Prose describing the silence — "(No response — this is silent
+       chatter)", "No output needed — waiting for the next log entry".
+       Caught by `_SILENT_PROSE_PATTERNS` regexes.
 
     Real replies start with status markers, words, numbers, or emoji
-    that survive the strip — they are returned unchanged.
+    that survive the strip and don't match the prose patterns — they
+    are returned unchanged.
     """
     stripped = text.strip()
     candidate = stripped.strip(_WRAPPER_CHARS).strip()
     if candidate.lower() in _SILENT_MARKERS:
         return ""
+    if _looks_like_meta_silence(stripped):
+        return ""
     return stripped
+
+
+def _looks_like_meta_silence(text: str) -> bool:
+    """True when ``text`` contains a meta-silence phrase AND no real data.
+
+    Real replies always carry a digit (amount, time, weight) or a known
+    category emoji. A reply that mentions silence prose AND has none of
+    those is the model talking about its silence — strip it.
+    """
+    has_meta = any(p.search(text) for p in _SILENT_PROSE_PATTERNS)
+    if not has_meta:
+        return False
+    has_digit = bool(re.search(r"\d", text))
+    has_emoji = any(ch in _DATA_EMOJI for ch in text)
+    return not (has_digit or has_emoji)
 
 
 def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
