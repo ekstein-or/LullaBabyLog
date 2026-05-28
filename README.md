@@ -75,13 +75,14 @@ uv sync                # creates .venv, installs runtime + dev groups from uv.lo
 
 That single command creates `.venv/`, installs every dependency at the version locked in `uv.lock`, and is reproducible across machines. Subsequent `uv sync` calls are near-instant.
 
-**With `pip` (fallback):**
+**With `pip` (fallback, requires pip 25.1+ for [PEP 735](https://peps.python.org/pep-0735/) dependency groups):**
 ```bash
 git clone <your-fork>
 cd LullaBot
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e .                  # runtime deps
+pip install --group dev           # dev tools (ruff, mypy, pytest, …)
 ```
 
 ### 2. Verify the pipeline without Telegram

@@ -29,8 +29,9 @@ uv run pip-audit
 
 All must pass.
 
-> Prefer `pip` + `venv`? Run `pip install -e ".[dev]"` after activating a
-> venv and drop the `uv run` prefix from each command.
+> Prefer `pip` + `venv`? After activating a venv: `pip install -e .`
+> then `pip install --group dev` (requires pip 25.1+). Drop the
+> `uv run` prefix from each command.
 
 ## Quality bar
 
