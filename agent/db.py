@@ -117,7 +117,8 @@ class Database:
                 ),
             )
             event_id = cur.lastrowid
-        assert event_id is not None
+        if event_id is None:
+            raise RuntimeError("INSERT did not return a row id")
         return self._fetch_event(event_id)
 
     def update_event(self, event_id: int, fields: dict[str, Any]) -> StoredEvent:
@@ -138,7 +139,9 @@ class Database:
                 values.append(value)
         if not set_clauses:
             raise ValueError("no editable fields to update.")
-        sql = "UPDATE events SET " + ", ".join(set_clauses) + " WHERE id = ?"  # noqa: S608
+        # set_clauses come from DB_COLUMNS (a literal tuple); columns can never
+        # be supplied by the caller — see DB_EDITABLE_COLUMNS check above.
+        sql = "UPDATE events SET " + ", ".join(set_clauses) + " WHERE id = ?"  # noqa: S608  # nosec B608
         values.append(event_id)
         with self._conn:
             cur = self._conn.execute(sql, values)
@@ -253,8 +256,10 @@ class Database:
         if to_drop:
             placeholders = ",".join("?" * len(to_drop))
             with self._conn:
+                # ``placeholders`` is built from ``len(to_drop)`` "?" tokens —
+                # never from user/LLM input. Values bound via parameters.
                 self._conn.execute(
-                    f"DELETE FROM working_memory WHERE rowid IN ({placeholders})",  # noqa: S608
+                    f"DELETE FROM working_memory WHERE rowid IN ({placeholders})",  # noqa: S608  # nosec B608
                     to_drop,
                 )
 

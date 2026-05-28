@@ -1,0 +1,165 @@
+# LullaBot
+
+**Local, self-hosted Telegram bot that logs baby-care events in plain language for two caregivers in a group chat.** Natural-language in → structured event out → SQLite + a human-readable Obsidian daily note. Stays silent on chatter.
+
+> **⚠ Unofficial. Not medical advice. Not a substitute for professional care.**
+> LullaBot is a logging tool. Treat its outputs as your own notes.
+
+---
+
+## What it does
+
+Either parent types in the configured Telegram group:
+
+```
+Mom: just fed him 130ml at 14:15
+LullaBot: ✓ Feed 130ml formula at 14:15 — Mom
+
+Dad: how much did he eat today?
+LullaBot: 250ml across 2 feeds on 2026-05-28
+
+Mom: actually that was 100
+LullaBot: ✓ updated 14:15 feed: amount_ml 130 → 100
+
+Dad: he's so cute
+LullaBot: (silent)
+```
+
+Each logged event becomes a row in `data/baby.db` AND a bullet in the matching
+Obsidian daily note in your vault:
+
+```
+- 14:15 🍼 Feed 100ml (formula) — Mom
+- 14:40 💤 Sleep start — Mom
+```
+
+---
+
+## Architecture (one process)
+
+```
+Telegram group ⇄ python-telegram-bot (long polling)
+                       │
+                       ▼
+                 agent.pipeline
+                 ├─ agent.llm (Claude or Ollama)  ← tool calling
+                 ├─ agent.db  (SQLite, WAL)
+                 └─ agent.obsidian (atomic daily-note writes)
+```
+
+- Single Python async process. Long polling — **no public URL**, works behind any home router.
+- Three LLM tools only: `log_event`, `query_log`, `edit_last`. The model never gets SQL or filesystem access.
+- Every tool-argument blob is validated through Pydantic before any write.
+
+The full design is in [PRD.md](PRD.md); engineering standards in [DEVELOPMENT.md](DEVELOPMENT.md); the always-loaded contract in [CLAUDE.md](CLAUDE.md).
+
+---
+
+## Setup
+
+### 0. Prerequisites
+- Python 3.11+ (tested on 3.14)
+- A Telegram account
+- Either an Anthropic API key, or a local Ollama instance with a model that supports OpenAI-shape tool calling (e.g. `qwen2.5`)
+
+### 1. Install
+```bash
+git clone <your-fork>
+cd LullaBot
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+### 2. Verify the pipeline without Telegram
+The CLI harness runs the full pipeline (LLM → tools → SQLite → Obsidian) with a deterministic stub so you can see it work before wiring Telegram:
+
+```bash
+python -m agent.cli --provider stub --fixed-now '2026-05-28T14:00:00+03:00' \
+  --db /tmp/lb.db --vault /tmp/lb-vault \
+  --once 'fed him 130ml of formula at 12:15'
+# bot> ✓ Feed 130ml formula at 12:15 — Dad
+cat '/tmp/lb-vault/Baby Log/2026-05-28.md'
+# - 12:15 🍼 Feed 130ml (formula) — Dad
+```
+
+### 3. Create the Telegram bot (#1 gotcha lives here)
+
+1. In Telegram, message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the **token**.
+2. **`/setprivacy` → select the bot → Disable.** Without this the bot never receives plain group messages. This is the single most common setup failure.
+3. Create the baby-log group, add yourself, your partner, and the bot.
+4. Start the bot once (next section). It logs the chat id of incoming messages — copy that negative number.
+5. Have each parent send one message; the bot logs each sender's numeric user id. Copy those into `SENDER_MAP`.
+
+### 4. Configure
+```bash
+cp .env.example .env
+$EDITOR .env
+```
+
+Required:
+- `TELEGRAM_BOT_TOKEN` — from BotFather
+- `TELEGRAM_GROUP_ID` — negative integer
+- `SENDER_MAP` — JSON, keyed by numeric Telegram user id
+- `LLM_PROVIDER=claude` + `ANTHROPIC_API_KEY`, **or** `LLM_PROVIDER=ollama`
+- `TZ` — IANA timezone (default `Asia/Jerusalem`)
+
+### 5. Run
+```bash
+python -m agent.main
+```
+
+For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process drops pending updates on startup so a restart never replays queued messages.
+
+---
+
+## What leaves the machine
+
+- **Claude provider:** the message text + a few turns of working memory + the system prompt go to Anthropic's API.
+- **Ollama provider:** nothing. Everything stays local.
+
+SQLite and the vault never leave your disk. Back up `data/baby.db` and your vault folder; LullaBot does not auto-upload anything.
+
+---
+
+## Token recovery
+
+The bot token IS the bot's only credential. If it leaks, in BotFather: `/revoke` issues a fresh one. Update `.env` and restart.
+
+---
+
+## Quality gates
+
+Every change runs:
+```bash
+ruff check . && ruff format --check .
+mypy .
+pytest -q --cov=agent --cov-fail-under=80
+bandit -r agent/
+pip-audit
+```
+plus `detect-secrets` and `gitleaks` via pre-commit.
+
+A pre-commit hook is included; install it with `pre-commit install`.
+
+---
+
+## Security boundaries (briefly)
+
+LullaBot is open source and handles family health data; the security model is documented in [DEVELOPMENT.md §4](DEVELOPMENT.md). In short:
+
+1. **Authorization filter** — only `TELEGRAM_GROUP_ID` chat + `SENDER_MAP` senders are processed; everything else is dropped silently.
+2. **LLM output is untrusted** — Pydantic models enforce enums, ranges, and a +5-minute future-ts clamp on both `log_event` and `edit_last`.
+3. **SQL parameterized everywhere**; column names that change at runtime come from a literal whitelist.
+4. **Filesystem confinement** — Obsidian note paths derive only from a validated `date` object, resolved into a confined Baby Log root.
+5. **Atomic writes** — every Obsidian write goes via tmp file + `os.replace`.
+6. **Per-chat lock** — concurrent messages in the same chat are serialized so the SQLite row and Obsidian bullet never drift.
+7. **Secret scrub** — a logging filter strips bot token / API key substrings from every log record on top of `SecretStr` wrapping.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md). Please don't open a public issue.
+
+---
+
+## License
+
+[Apache-2.0](LICENSE).
