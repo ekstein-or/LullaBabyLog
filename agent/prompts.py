@@ -103,13 +103,23 @@ def _emoji_block(emoji: EmojiPolicy) -> str:
 
 
 def _format_example(ex: VoiceExample) -> str:
+    """Render one example. Silent rows omit the ``assistant:`` line entirely.
+
+    The previous wording ("(silence — reply with empty string)") was
+    being echoed by the model as the literal characters ``""``. We now
+    use an out-of-band meta-note that does not look like text to copy.
+    """
     lang_label = "EN" if ex.lang == "en" else "HE"
-    assistant_line = ex.assistant if ex.assistant else "(silence — reply with empty string)"
-    return (
-        f"[{lang_label} — {ex.context}]\n"
-        f"user: {ex.user}\n"
-        f"assistant: {assistant_line}\n"
-    )
+    header = f"[{lang_label} — {ex.context}]"
+    user_line = f"user: {ex.user}"
+    if not ex.assistant:
+        return (
+            f"{header}\n"
+            f"{user_line}\n"
+            f"(assistant: produces no output at all — sends zero "
+            f"characters back to Telegram for this turn)\n"
+        )
+    return f"{header}\n{user_line}\nassistant: {ex.assistant}\n"
 
 
 def _build_tail(ctx: PromptContext, cfg: VoiceConfig) -> str:

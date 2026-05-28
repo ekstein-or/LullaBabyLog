@@ -108,7 +108,7 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
                 max_tokens=deps.runtime.reply_max_tokens,
             )
             if not response.tool_calls:
-                final_text = response.text or ""
+                final_text = normalize_reply(response.text or "")
                 break
             any_tool_invoked = True
             messages.append(_assistant_blocks(response))
@@ -179,6 +179,47 @@ def _tool_result_block(call_id: str, result: ToolResult) -> dict[str, Any]:
     }
 
 
+# Substrings the model has historically produced when it tried to "say
+# nothing" but ended up echoing a placeholder. Stripping these makes the
+# silence rule robust to small prompt-following slips.
+_SILENT_MARKERS: frozenset[str] = frozenset(
+    {
+        "",
+        "silent",
+        "silence",
+        "empty",
+        "no reply",
+        "no output",
+        "n/a",
+    }
+)
+
+# Characters we strip from the *ends* of the model's reply when checking
+# for an effectively-silent payload. We do NOT strip these from the
+# middle — a real reply can contain them.
+_WRAPPER_CHARS = "\"'`“”‘’«»()[]{}<> \t\r\n"  # noqa: RUF001
+
+
+def normalize_reply(text: str) -> str:
+    """Map quote-only / placeholder replies back to the empty string.
+
+    The system prompt tells the model "produce no output", but earlier
+    versions phrased this as "reply with the EMPTY string" and the
+    model dutifully wrote out the two characters ``""``. We strip any
+    wrapping quotes / parens / whitespace and recognise a small set of
+    silent markers so a future regression still surfaces as silence on
+    the wire.
+
+    Real replies start with status markers, words, numbers, or emoji
+    that survive the strip — they are returned unchanged.
+    """
+    stripped = text.strip()
+    candidate = stripped.strip(_WRAPPER_CHARS).strip()
+    if candidate.lower() in _SILENT_MARKERS:
+        return ""
+    return stripped
+
+
 def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
     """Cheap signal the voice layer uses to pick a soft opener ('Morning.').
 
@@ -206,4 +247,5 @@ def _persist_turn(
 __all__ = [
     "PipelineDeps",
     "handle_message",
+    "normalize_reply",
 ]
