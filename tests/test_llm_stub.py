@@ -21,6 +21,10 @@ def _user(text: str) -> list[dict[str, object]]:
     return [{"role": "user", "content": text}]
 
 
+def _msgs(history: list[dict[str, object]]) -> list[dict[str, object]]:
+    return history
+
+
 async def test_fed_ml_emits_log_event_feed() -> None:
     stub = _make()
     res = await stub.complete(system="", messages=_user("just fed him 130ml of formula"), tools=[])
@@ -128,7 +132,7 @@ async def test_an_hour_ago_resolves_to_offset() -> None:
 
 async def test_response_to_tool_result_emits_text() -> None:
     stub = _make()
-    tool_use = [
+    tool_use: list[dict[str, object]] = [
         {"role": "user", "content": "fed 130ml"},
         {
             "role": "assistant",

@@ -96,8 +96,10 @@ def test_find_last_event_with_filter(tmp_path: Path) -> None:
         logged_by="Dad",
         args=_diaper_args(now + timedelta(minutes=10)),
     )
-    assert db.find_last_event("baby", None).type == "diaper"
-    assert db.find_last_event("baby", "feed").type == "feed"
+    last_any = db.find_last_event("baby", None)
+    assert last_any is not None and last_any.type == "diaper"
+    last_feed = db.find_last_event("baby", "feed")
+    assert last_feed is not None and last_feed.type == "feed"
 
 
 def test_find_last_event_none_when_empty(tmp_path: Path) -> None:

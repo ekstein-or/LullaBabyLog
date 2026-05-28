@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,11 +21,11 @@ def _event(
     *,
     eid: int = 1,
     ts: datetime,
-    type_: str = "feed",
+    type_: Any = "feed",
     logged_by: str = "Dad",
     amount_ml: float | None = 130,
     food: str | None = "formula",
-    diaper: str | None = None,
+    diaper: Any = None,
     weight_g: float | None = None,
     note: str | None = None,
 ) -> StoredEvent:
@@ -33,10 +34,10 @@ def _event(
         baby="baby",
         ts=ts,
         logged_by=logged_by,
-        type=type_,  # type: ignore[arg-type]
+        type=type_,
         amount_ml=amount_ml,
         food=food,
-        diaper=diaper,  # type: ignore[arg-type]
+        diaper=diaper,
         weight_g=weight_g,
         note=note,
         created_at=ts,
