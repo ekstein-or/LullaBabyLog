@@ -56,8 +56,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": (
                         "ISO8601 absolute time the event occurred (timezone-aware). "
-                        "Resolve relative phrases (\"just now\", \"an hour ago\", "
-                        "\"at 2:15\") against the current time in the system prompt."
+                        'Resolve relative phrases ("just now", "an hour ago", '
+                        '"at 2:15") against the current time in the system prompt.'
                     ),
                 },
                 "amount_ml": {"type": "number", "exclusiveMinimum": 0, "maximum": 2000},
@@ -109,7 +109,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "fields": {
                     "type": "object",
                     "description": (
-                        "field→new value, e.g. {\"amount_ml\": 100}. Only "
+                        'field→new value, e.g. {"amount_ml": 100}. Only '
                         "amount_ml/food/diaper/weight_g/note/ts may be edited."
                     ),
                 },

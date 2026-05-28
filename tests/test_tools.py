@@ -81,14 +81,7 @@ async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
     assert second.ok
     assert "duplicate" in (second.confirmation or "")
     # both rows persisted
-    assert (
-        len(
-            ctx.db._conn.execute(
-                "SELECT id FROM events WHERE type='feed'"
-            ).fetchall()
-        )
-        == 2
-    )
+    assert len(ctx.db._conn.execute("SELECT id FROM events WHERE type='feed'").fetchall()) == 2
 
 
 async def test_log_event_future_ts_rejected(ctx: ToolContext) -> None:
@@ -160,9 +153,7 @@ async def test_query_log_time_since_last(ctx: ToolContext) -> None:
             logged_by="Dad",
         ),
     )
-    res = await dispatch_tool(
-        "query_log", {"metric": "time_since_last", "type": "feed"}, ctx
-    )
+    res = await dispatch_tool("query_log", {"metric": "time_since_last", "type": "feed"}, ctx)
     assert res.ok
     assert res.data is not None
     assert res.data["seconds"] == 7200
@@ -192,9 +183,7 @@ async def test_edit_last_updates_row_and_obsidian(ctx: ToolContext, tmp_path: Pa
         ctx,
     )
     assert log_res.ok
-    edit_res = await dispatch_tool(
-        "edit_last", {"type": "feed", "fields": {"amount_ml": 100}}, ctx
-    )
+    edit_res = await dispatch_tool("edit_last", {"type": "feed", "fields": {"amount_ml": 100}}, ctx)
     assert edit_res.ok
     assert "100" in (edit_res.confirmation or "")
     last = ctx.db.find_last_event("baby", "feed")
