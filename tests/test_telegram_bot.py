@@ -122,6 +122,17 @@ def test_authorize_unknown_chat_unknown_sender() -> None:
     assert not authorize(99, 555, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP).accepted
 
 
+def test_authorize_discovery_mode_rejects_with_signal_reason() -> None:
+    """When no group is configured the bot accepts nothing but the rejection
+    reason carries 'discovery' so the handler can log at INFO instead of DEBUG.
+    """
+    decision = authorize(
+        -100, 22222222, allowed_chat_id=None, sender_map=SENDER_MAP
+    )
+    assert not decision.accepted
+    assert "discovery" in decision.reason
+
+
 def test_authorize_handles_missing_ids() -> None:
     no_chat = authorize(None, 22222222, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP)
     no_user = authorize(ALLOWED_GROUP, None, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP)
@@ -185,6 +196,22 @@ async def test_text_message_for_non_text_update_does_nothing(deps: PipelineDeps)
     update.effective_message.text = None
     await on_text_message(update, ctx)
     update.effective_message.reply_text.assert_not_called()
+
+
+async def test_discovery_mode_logs_chat_and_user_ids_at_info(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    """When TELEGRAM_GROUP_ID is unset, the rejected-update log must be INFO
+    and must include both ids so the operator can fill in .env."""
+    deps.settings.TELEGRAM_GROUP_ID = None
+    update, ctx = _make_update_ctx(chat_id=-100777, user_id=22222222, deps=deps)
+    update.effective_user.first_name = "Dad"
+    with caplog.at_level("INFO", logger="agent.telegram_bot"):
+        await on_text_message(update, ctx)
+    update.effective_message.reply_text.assert_not_called()
+    assert "discovery" in caplog.text
+    assert "-100777" in caplog.text
+    assert "22222222" in caplog.text
 
 
 async def test_logs_do_not_leak_token(deps: PipelineDeps, caplog: pytest.LogCaptureFixture) -> None:

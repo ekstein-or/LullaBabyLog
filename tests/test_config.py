@@ -63,6 +63,31 @@ def test_missing_bot_token_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 
 @pytest.mark.usefixtures("clean_env")
+def test_blank_group_id_loads_as_none_for_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Empty TELEGRAM_GROUP_ID is the documented bootstrap state (PRD §7)."""
+    env = _good_env()
+    env["TELEGRAM_GROUP_ID"] = ""
+    _apply(monkeypatch, env)
+    monkeypatch.chdir(tmp_path)
+    s = load_settings()
+    assert s.TELEGRAM_GROUP_ID is None
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_missing_group_id_loads_as_none_for_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env = _good_env()
+    env.pop("TELEGRAM_GROUP_ID")
+    _apply(monkeypatch, env)
+    monkeypatch.chdir(tmp_path)
+    s = load_settings()
+    assert s.TELEGRAM_GROUP_ID is None
+
+
+@pytest.mark.usefixtures("clean_env")
 def test_positive_group_id_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env = _good_env()
     env["TELEGRAM_GROUP_ID"] = "12345"

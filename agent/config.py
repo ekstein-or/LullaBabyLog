@@ -32,7 +32,10 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "qwen2.5"
 
     TELEGRAM_BOT_TOKEN: SecretStr
-    TELEGRAM_GROUP_ID: int
+    # Optional during bootstrap: if unset, the bot runs in discovery mode and
+    # logs the chat id of every incoming message at INFO so the operator can
+    # fill ``.env`` (PRD §7 setup step 4). Once set, must be negative.
+    TELEGRAM_GROUP_ID: int | None = None
     SENDER_MAP: dict[str, str] = Field(default_factory=dict)
 
     BABY_NAME: str = "baby"
@@ -44,11 +47,21 @@ class Settings(BaseSettings):
 
     @field_validator("TELEGRAM_GROUP_ID")
     @classmethod
-    def _group_id_is_negative(cls, value: int) -> int:
+    def _group_id_is_negative(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
         if value >= 0:
             raise ValueError(
-                "TELEGRAM_GROUP_ID must be a negative integer (group/supergroup chat id)."
+                "TELEGRAM_GROUP_ID must be a negative integer (group/supergroup chat id) "
+                "or left unset for discovery mode."
             )
+        return value
+
+    @field_validator("TELEGRAM_GROUP_ID", mode="before")
+    @classmethod
+    def _empty_string_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip() == "":
+            return None
         return value
 
     @field_validator("SENDER_MAP", mode="before")

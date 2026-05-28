@@ -40,11 +40,16 @@ def authorize(
     chat_id: int | None,
     user_id: int | None,
     *,
-    allowed_chat_id: int,
+    allowed_chat_id: int | None,
     sender_map: dict[str, str],
 ) -> AuthDecision:
     if chat_id is None or user_id is None:
         return AuthDecision(False, "missing identifiers")
+    if allowed_chat_id is None:
+        # Bootstrap / discovery mode: no group is configured yet, so every
+        # message is unauthorized but worth surfacing so the operator can
+        # fill in TELEGRAM_GROUP_ID + SENDER_MAP from the bot's logs.
+        return AuthDecision(False, "discovery: no TELEGRAM_GROUP_ID configured")
     if chat_id != allowed_chat_id:
         return AuthDecision(False, "unauthorized chat")
     if str(user_id) not in sender_map:
@@ -69,9 +74,25 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         sender_map=deps.settings.SENDER_MAP,
     )
     if not decision.accepted:
-        logger.debug(
-            "rejecting update: %s chat_id=%s user_id=%s", decision.reason, chat.id, user.id
-        )
+        # In discovery mode (no group configured) surface the ids at INFO so
+        # the operator can copy them into .env. In normal operation rejections
+        # are noisy and not actionable, so log them at DEBUG instead.
+        if deps.settings.TELEGRAM_GROUP_ID is None:
+            logger.info(
+                "discovery: saw chat_id=%s user_id=%s (name=%s). "
+                "Copy the negative chat_id into TELEGRAM_GROUP_ID and the user_id "
+                "into SENDER_MAP, then restart.",
+                chat.id,
+                user.id,
+                getattr(user, "first_name", "?"),
+            )
+        else:
+            logger.debug(
+                "rejecting update: %s chat_id=%s user_id=%s",
+                decision.reason,
+                chat.id,
+                user.id,
+            )
         return
 
     try:
