@@ -1,0 +1,356 @@
+"""Tool schemas + dispatch.
+
+The model emits tool-call arguments. We never trust them: every payload is
+validated through Pydantic (``LogEventArgs``/``QueryLogArgs``/``EditLastArgs``)
+before any write. ``query_log`` maps a fixed metric enum to fixed,
+parameterized queries — the model never supplies SQL or column names.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ValidationError
+
+from agent.clock import Clock
+from agent.db import Database
+from agent.models import (
+    EventType,
+    LogEventArgs,
+    Metric,
+    QueryLogArgs,
+    StoredEvent,
+)
+from agent.obsidian import ObsidianWriter, format_event_line
+
+logger = logging.getLogger(__name__)
+
+DEDUPE_WINDOW = timedelta(minutes=5)
+
+
+TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "name": "log_event",
+        "description": "Record a baby-care event extracted from a caregiver message.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "feed",
+                        "diaper",
+                        "sleep_start",
+                        "sleep_end",
+                        "weight",
+                        "note",
+                    ],
+                },
+                "ts": {
+                    "type": "string",
+                    "description": (
+                        "ISO8601 absolute time the event occurred (timezone-aware). "
+                        "Resolve relative phrases (\"just now\", \"an hour ago\", "
+                        "\"at 2:15\") against the current time in the system prompt."
+                    ),
+                },
+                "amount_ml": {"type": "number", "exclusiveMinimum": 0, "maximum": 2000},
+                "food": {"type": "string", "maxLength": 80},
+                "diaper": {"type": "string", "enum": ["wet", "dirty", "both"]},
+                "weight_g": {"type": "number", "exclusiveMinimum": 0, "maximum": 30000},
+                "note": {"type": "string", "maxLength": 500},
+            },
+            "required": ["type", "ts"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "query_log",
+        "description": (
+            "Answer a question about logged events. Use for totals, last event, counts, "
+            "intervals, sleep duration."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "metric": {
+                    "type": "string",
+                    "enum": [
+                        "daily_summary",
+                        "last_event",
+                        "feed_total",
+                        "count_by_type",
+                        "time_since_last",
+                        "sleep_duration",
+                    ],
+                },
+                "type": {"type": "string"},
+                "date": {"type": "string", "description": "YYYY-MM-DD; defaults to today."},
+            },
+            "required": ["metric"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "edit_last",
+        "description": (
+            "Correct the most recent event of a given type (or overall) for this chat."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string"},
+                "fields": {
+                    "type": "object",
+                    "description": (
+                        "field→new value, e.g. {\"amount_ml\": 100}. Only "
+                        "amount_ml/food/diaper/weight_g/note/ts may be edited."
+                    ),
+                },
+            },
+            "required": ["fields"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    db: Database
+    obsidian: ObsidianWriter
+    clock: Clock
+    tz: ZoneInfo
+    baby: str
+    logged_by: str
+
+
+class ToolResult(BaseModel):
+    ok: bool
+    confirmation: str | None = None
+    data: dict[str, Any] | None = None
+    error: str | None = None
+
+
+_Handler = Callable[[dict[str, Any], "ToolContext"], Awaitable["ToolResult"]]
+
+
+_HANDLERS: dict[str, _Handler] = {}
+
+
+async def dispatch_tool(name: str, raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    handler = _HANDLERS.get(name)
+    if handler is None:
+        return ToolResult(ok=False, error=f"unknown tool: {name!r}")
+    try:
+        return await handler(raw_args, ctx)
+    except ValidationError as exc:
+        logger.warning("tool validation failed: name=%s err=%s", name, exc.errors())
+        return ToolResult(ok=False, error=_first_validation_message(exc))
+    except ValueError as exc:
+        logger.warning("tool rejected args: name=%s err=%s", name, exc)
+        return ToolResult(ok=False, error=str(exc))
+    except sqlite3.Error as exc:
+        logger.exception("sqlite error in tool %s", name)
+        return ToolResult(ok=False, error=f"storage error: {exc.__class__.__name__}")
+    except OSError as exc:
+        logger.exception("obsidian write failed in tool %s", name)
+        return ToolResult(ok=False, error=f"obsidian write failed: {exc.__class__.__name__}")
+
+
+# --- log_event -------------------------------------------------------------
+
+
+async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = LogEventArgs.model_validate(raw_args, context={"now": ctx.clock.now()})
+    duplicate = ctx.db.find_dedupe_candidate(ctx.baby, args.type, args.ts, DEDUPE_WINDOW)
+    event = ctx.db.insert_event(baby=ctx.baby, logged_by=ctx.logged_by, args=args)
+    ctx.obsidian.append_event(event)
+    confirmation = _confirm_log(event, ctx.tz)
+    if duplicate is not None:
+        confirmation = (
+            f"⚠ duplicate within 5 min (also logged by {duplicate.logged_by}) — {confirmation}"
+        )
+    return ToolResult(
+        ok=True,
+        confirmation=confirmation,
+        data={"event": _event_payload(event, ctx.tz)},
+    )
+
+
+_CONFIRMERS: dict[str, Callable[[StoredEvent, str], str]] = {
+    "feed": lambda e, hhmm: _confirm_feed(e, hhmm),
+    "diaper": lambda e, hhmm: f"✓ Diaper {e.diaper} at {hhmm} — {e.logged_by}",
+    "sleep_start": lambda e, hhmm: f"✓ Sleep start at {hhmm} — {e.logged_by}",
+    "sleep_end": lambda e, hhmm: f"✓ Sleep end at {hhmm} — {e.logged_by}",
+    "weight": lambda e, hhmm: _confirm_weight(e, hhmm),
+    "note": lambda e, hhmm: f"✓ Note at {hhmm} — {e.logged_by}",
+}
+
+
+def _confirm_log(event: StoredEvent, tz: ZoneInfo) -> str:
+    hhmm = event.ts.astimezone(tz).strftime("%H:%M")
+    formatter = _CONFIRMERS.get(event.type)
+    if formatter is None:
+        return f"✓ {event.type} at {hhmm} — {event.logged_by}"
+    return formatter(event, hhmm)
+
+
+def _confirm_weight(event: StoredEvent, hhmm: str) -> str:
+    kg = (event.weight_g or 0) / 1000
+    return f"✓ Weight {kg:g}kg at {hhmm} — {event.logged_by}"
+
+
+def _confirm_feed(event: StoredEvent, hhmm: str) -> str:
+    if event.amount_ml is not None:
+        ml_value = event.amount_ml
+        ml: float | int = int(ml_value) if ml_value == int(ml_value) else ml_value
+        food = f" {event.food}" if event.food else ""
+        return f"✓ Feed {ml}ml{food} at {hhmm} — {event.logged_by}"
+    return f"✓ Feed ({event.food}) at {hhmm} — {event.logged_by}"
+
+
+# --- query_log -------------------------------------------------------------
+
+
+async def _do_query_log(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = QueryLogArgs.model_validate(raw_args)
+    day = args.date or ctx.clock.now().date()
+    payload = _run_metric(args.metric, args.type, day, ctx)
+    return ToolResult(ok=True, data=payload)
+
+
+def _run_metric(
+    metric: Metric,
+    type_: EventType | None,
+    day: date,
+    ctx: ToolContext,
+) -> dict[str, Any]:
+    if metric == "daily_summary":
+        events = ctx.db.daily_summary(ctx.baby, day, ctx.tz)
+        return {
+            "date": day.isoformat(),
+            "events": [_event_payload(e, ctx.tz) for e in events],
+        }
+    if metric == "last_event":
+        last = ctx.db.find_last_event(ctx.baby, type_)
+        return {"event": _event_payload(last, ctx.tz) if last else None}
+    if metric == "feed_total":
+        total = ctx.db.feed_total_ml(ctx.baby, day, ctx.tz)
+        count = ctx.db.count_by_type(ctx.baby, day, "feed", ctx.tz)
+        return {"date": day.isoformat(), "total_ml": total, "count": count}
+    if metric == "count_by_type":
+        if type_ is None:
+            raise ValueError("count_by_type requires a type filter.")
+        count = ctx.db.count_by_type(ctx.baby, day, type_, ctx.tz)
+        return {"date": day.isoformat(), "type": type_, "count": count}
+    if metric == "time_since_last":
+        if type_ is None:
+            raise ValueError("time_since_last requires a type filter.")
+        delta = ctx.db.time_since_last(ctx.baby, type_)
+        return {
+            "type": type_,
+            "seconds": int(delta.total_seconds()) if delta is not None else None,
+        }
+    if metric == "sleep_duration":
+        duration = ctx.db.sleep_duration(ctx.baby, day, ctx.tz)
+        return {"date": day.isoformat(), "seconds": int(duration.total_seconds())}
+    raise ValueError(f"unknown metric: {metric}")
+
+
+# --- edit_last -------------------------------------------------------------
+
+
+async def _do_edit_last(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from agent.models import EditLastArgs  # noqa: PLC0415
+
+    args = EditLastArgs.model_validate(raw_args)
+    last = ctx.db.find_last_event(ctx.baby, args.type)
+    if last is None:
+        return ToolResult(ok=False, error="no event to edit")
+    updated = ctx.db.update_event(last.id, args.fields)
+    ctx.obsidian.replace_line(last, updated)
+    confirmation = _confirm_edit(last, updated, ctx.tz)
+    return ToolResult(
+        ok=True,
+        confirmation=confirmation,
+        data={"old": _event_payload(last, ctx.tz), "new": _event_payload(updated, ctx.tz)},
+    )
+
+
+def _confirm_edit(old: StoredEvent, new: StoredEvent, tz: ZoneInfo) -> str:
+    local = new.ts.astimezone(tz)
+    hhmm = local.strftime("%H:%M")
+    diffs: list[str] = []
+    for col in ("amount_ml", "food", "diaper", "weight_g", "note"):
+        old_v = getattr(old, col)
+        new_v = getattr(new, col)
+        if old_v != new_v:
+            diffs.append(f"{col} {_render_value(old_v)} → {_render_value(new_v)}")
+    if old.ts != new.ts:
+        old_hhmm = old.ts.astimezone(tz).strftime("%H:%M")
+        new_hhmm = new.ts.astimezone(tz).strftime("%H:%M")
+        diffs.append(f"ts {old_hhmm} → {new_hhmm}")
+    if not diffs:
+        return f"✓ {new.type} at {hhmm} unchanged"
+    return f"✓ updated {hhmm} {new.type}: {', '.join(diffs)}"
+
+
+def _render_value(value: Any) -> str:
+    if value is None:
+        return "∅"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+# --- helpers ---------------------------------------------------------------
+
+
+def _event_payload(event: StoredEvent, tz: ZoneInfo) -> dict[str, Any]:
+    local = event.ts.astimezone(tz)
+    return {
+        "id": event.id,
+        "ts_local": local.isoformat(),
+        "type": event.type,
+        "amount_ml": event.amount_ml,
+        "food": event.food,
+        "diaper": event.diaper,
+        "weight_g": event.weight_g,
+        "note": event.note,
+        "logged_by": event.logged_by,
+    }
+
+
+def _register_handlers() -> None:
+    _HANDLERS["log_event"] = _do_log_event
+    _HANDLERS["query_log"] = _do_query_log
+    _HANDLERS["edit_last"] = _do_edit_last
+
+
+_register_handlers()
+
+
+def _first_validation_message(exc: ValidationError) -> str:
+    errors = exc.errors()
+    if not errors:
+        return "invalid arguments"
+    first = errors[0]
+    loc = ".".join(str(p) for p in first["loc"])
+    return f"{loc}: {first['msg']}" if loc else first["msg"]
+
+
+__all__ = [
+    "DEDUPE_WINDOW",
+    "TOOL_SCHEMAS",
+    "ToolContext",
+    "ToolResult",
+    "dispatch_tool",
+    "format_event_line",
+]

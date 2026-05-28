@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from agent.clock import FrozenClock
+from agent.db import Database
+from agent.obsidian import ObsidianWriter
+from agent.tools import (
+    TOOL_SCHEMAS,
+    ToolContext,
+    dispatch_tool,
+)
+
+TZ = ZoneInfo("Asia/Jerusalem")
+NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
+
+
+@pytest.fixture
+def ctx(tmp_path: Path) -> ToolContext:
+    (tmp_path / "vault" / "Baby Log").mkdir(parents=True)
+    db = Database(tmp_path / "x.db", FrozenClock(NOW))
+    db.init_schema()
+    obsidian = ObsidianWriter(tmp_path / "vault", TZ)
+    return ToolContext(
+        db=db,
+        obsidian=obsidian,
+        clock=FrozenClock(NOW),
+        tz=TZ,
+        baby="baby",
+        logged_by="Dad",
+    )
+
+
+async def test_log_event_happy_path(ctx: ToolContext) -> None:
+    res = await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 130, "food": "formula"},
+        ctx,
+    )
+    assert res.ok
+    assert res.confirmation == "✓ Feed 130ml formula at 14:00 — Dad"
+    assert ctx.db.find_last_event("baby", "feed") is not None
+
+
+async def test_log_event_validation_failure_no_row(ctx: ToolContext) -> None:
+    res = await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": -1},
+        ctx,
+    )
+    assert not res.ok
+    assert "amount_ml" in (res.error or "")
+    assert ctx.db.find_last_event("baby", "feed") is None
+
+
+async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
+    first = await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 130, "food": "formula"},
+        ctx,
+    )
+    assert first.ok and "duplicate" not in (first.confirmation or "")
+    later_ts = NOW + timedelta(minutes=4)
+    later_ctx = ToolContext(
+        db=ctx.db,
+        obsidian=ctx.obsidian,
+        clock=FrozenClock(later_ts),
+        tz=ctx.tz,
+        baby=ctx.baby,
+        logged_by="Mom",
+    )
+    second = await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": later_ts.isoformat(), "amount_ml": 130, "food": "formula"},
+        later_ctx,
+    )
+    assert second.ok
+    assert "duplicate" in (second.confirmation or "")
+    # both rows persisted
+    assert (
+        len(
+            ctx.db._conn.execute(
+                "SELECT id FROM events WHERE type='feed'"
+            ).fetchall()
+        )
+        == 2
+    )
+
+
+async def test_log_event_future_ts_rejected(ctx: ToolContext) -> None:
+    future = (NOW + timedelta(minutes=30)).isoformat()
+    res = await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": future, "amount_ml": 100},
+        ctx,
+    )
+    assert not res.ok
+
+
+async def test_query_log_feed_total_empty(ctx: ToolContext) -> None:
+    res = await dispatch_tool("query_log", {"metric": "feed_total"}, ctx)
+    assert res.ok
+    assert res.data == {"date": NOW.date().isoformat(), "total_ml": 0.0, "count": 0}
+
+
+async def test_query_log_feed_total_with_rows(ctx: ToolContext) -> None:
+    await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 100, "food": "formula"},
+        ctx,
+    )
+    await dispatch_tool(
+        "log_event",
+        {
+            "type": "feed",
+            "ts": (NOW + timedelta(hours=2)).isoformat(),
+            "amount_ml": 150,
+            "food": "formula",
+        },
+        ToolContext(
+            db=ctx.db,
+            obsidian=ctx.obsidian,
+            clock=FrozenClock(NOW + timedelta(hours=2)),
+            tz=ctx.tz,
+            baby=ctx.baby,
+            logged_by="Mom",
+        ),
+    )
+    res = await dispatch_tool("query_log", {"metric": "feed_total"}, ctx)
+    assert res.ok
+    assert res.data is not None
+    assert res.data["total_ml"] == 250
+    assert res.data["count"] == 2
+
+
+async def test_query_log_last_event_none(ctx: ToolContext) -> None:
+    res = await dispatch_tool("query_log", {"metric": "last_event"}, ctx)
+    assert res.ok
+    assert res.data == {"event": None}
+
+
+async def test_query_log_time_since_last(ctx: ToolContext) -> None:
+    await dispatch_tool(
+        "log_event",
+        {
+            "type": "feed",
+            "ts": (NOW - timedelta(hours=2)).isoformat(),
+            "amount_ml": 100,
+        },
+        ToolContext(
+            db=ctx.db,
+            obsidian=ctx.obsidian,
+            clock=FrozenClock(NOW - timedelta(hours=2)),
+            tz=ctx.tz,
+            baby=ctx.baby,
+            logged_by="Dad",
+        ),
+    )
+    res = await dispatch_tool(
+        "query_log", {"metric": "time_since_last", "type": "feed"}, ctx
+    )
+    assert res.ok
+    assert res.data is not None
+    assert res.data["seconds"] == 7200
+
+
+async def test_query_log_count_by_type_requires_type(ctx: ToolContext) -> None:
+    res = await dispatch_tool("query_log", {"metric": "count_by_type"}, ctx)
+    assert not res.ok
+    assert "type" in (res.error or "")
+
+
+async def test_query_log_bad_metric(ctx: ToolContext) -> None:
+    res = await dispatch_tool("query_log", {"metric": "drop_table"}, ctx)
+    assert not res.ok
+
+
+async def test_edit_last_no_event(ctx: ToolContext) -> None:
+    res = await dispatch_tool("edit_last", {"fields": {"amount_ml": 100}}, ctx)
+    assert not res.ok
+    assert res.error == "no event to edit"
+
+
+async def test_edit_last_updates_row_and_obsidian(ctx: ToolContext, tmp_path: Path) -> None:
+    log_res = await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 130, "food": "formula"},
+        ctx,
+    )
+    assert log_res.ok
+    edit_res = await dispatch_tool(
+        "edit_last", {"type": "feed", "fields": {"amount_ml": 100}}, ctx
+    )
+    assert edit_res.ok
+    assert "100" in (edit_res.confirmation or "")
+    last = ctx.db.find_last_event("baby", "feed")
+    assert last is not None and last.amount_ml == 100
+    md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
+    assert "100ml" in md and "130ml" not in md
+
+
+async def test_edit_last_rejects_unknown_field(ctx: ToolContext) -> None:
+    await dispatch_tool(
+        "log_event",
+        {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 130, "food": "formula"},
+        ctx,
+    )
+    res = await dispatch_tool("edit_last", {"fields": {"id": 99}}, ctx)
+    assert not res.ok
+
+
+async def test_unknown_tool(ctx: ToolContext) -> None:
+    res = await dispatch_tool("rm_rf", {}, ctx)
+    assert not res.ok
+
+
+def test_tool_schemas_shape() -> None:
+    names = {t["name"] for t in TOOL_SCHEMAS}
+    assert names == {"log_event", "query_log", "edit_last"}
+    for tool in TOOL_SCHEMAS:
+        assert "input_schema" in tool
+        assert tool["input_schema"]["type"] == "object"
+        assert "properties" in tool["input_schema"]
