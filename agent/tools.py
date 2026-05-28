@@ -229,6 +229,15 @@ async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
     duplicate = ctx.db.find_dedupe_candidate(ctx.baby, args.type, args.ts, ctx.dedupe_window)
     event = ctx.db.insert_event(baby=ctx.baby, logged_by=ctx.logged_by, args=args)
     ctx.obsidian.append_event(event)
+    if event.type == "weight" and event.weight_g is not None:
+        ctx.obsidian.append_growth(
+            when=event.ts,
+            baby_key=ctx.baby,
+            kind="weight",
+            before="—",
+            after=_fmt_kg(event.weight_g),
+            source="log_event",
+        )
     confirmation = _confirm_log(event, ctx.tz, ctx.voice)
     if duplicate is not None:
         confirmation = ctx.voice.confirmation_templates.duplicate_prefix.format(
@@ -239,6 +248,41 @@ async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
         confirmation=confirmation,
         data={"event": _event_payload(event, ctx.tz)},
     )
+
+
+def _fmt_kg(grams: float | None) -> str:
+    return f"{grams / 1000:g} kg" if grams else "unknown"
+
+
+def _fmt_cm(cm: float | None) -> str:
+    return f"{cm:g} cm" if cm else "unknown"
+
+
+def _mirror_profile_change(
+    ctx: ToolContext, old: BabyProfile, new: BabyProfile, source: str
+) -> None:
+    """Append growth deltas + rewrite the profile snapshot in the vault."""
+    now = ctx.clock.now()
+    today = now.astimezone(ctx.tz).date()
+    if new.weight_g != old.weight_g:
+        ctx.obsidian.append_growth(
+            when=now,
+            baby_key=new.baby_key,
+            kind="weight",
+            before=_fmt_kg(old.weight_g),
+            after=_fmt_kg(new.weight_g),
+            source=source,
+        )
+    if new.height_cm != old.height_cm:
+        ctx.obsidian.append_growth(
+            when=now,
+            baby_key=new.baby_key,
+            kind="height",
+            before=_fmt_cm(old.height_cm),
+            after=_fmt_cm(new.height_cm),
+            source=source,
+        )
+    ctx.obsidian.write_profile(ctx.db.list_baby_profiles(), today)
 
 
 def _confirm_log(event: StoredEvent, tz: ZoneInfo, voice: VoiceConfig | None = None) -> str:
@@ -422,7 +466,9 @@ async def _do_set_baby_profile(raw_args: dict[str, Any], ctx: ToolContext) -> To
     column_fields = _intent_fields_to_columns(args.fields, ctx.clock.now())
     if not column_fields:
         return ToolResult(ok=False, error="set_baby_profile: nothing to update.")
+    old_profile = ctx.db.get_baby_profile(ctx.baby)
     profile = ctx.db.upsert_baby_profile(ctx.baby, column_fields)
+    _mirror_profile_change(ctx, old_profile, profile, source="set_baby_profile")
     confirmation = _confirm_profile_update(profile, column_fields, ctx)
     return ToolResult(
         ok=True,
@@ -532,4 +578,13 @@ __all__ = [
     "ToolResult",
     "dispatch_tool",
     "format_event_line",
+    "mirror_profile_change",
 ]
+
+
+# Public alias so callers outside the dispatcher (onboarding finalize)
+# can reuse the same mirror logic without pulling in the private name.
+def mirror_profile_change(
+    ctx: ToolContext, old: BabyProfile, new: BabyProfile, *, source: str
+) -> None:
+    _mirror_profile_change(ctx, old, new, source=source)

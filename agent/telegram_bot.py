@@ -174,6 +174,8 @@ async def _maybe_handle_onboarding(
             deps.voice,
             chat_id=chat_id,
             text=message.text,
+            obsidian=deps.obsidian,
+            tz=deps.tz,
         )
     except Exception:
         logger.exception("/setup step crashed unexpectedly")
@@ -258,7 +260,15 @@ async def on_setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
-        result = start_setup(deps.db, deps.clock, deps.voice, chat_id=chat.id, hebrew=hebrew)
+        result = start_setup(
+            deps.db,
+            deps.clock,
+            deps.voice,
+            chat_id=chat.id,
+            hebrew=hebrew,
+            obsidian=deps.obsidian,
+            tz=deps.tz,
+        )
     except Exception:
         logger.exception("/setup failed to start")
         return
@@ -330,6 +340,8 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 deps.voice,
                 chat_id=chat.id,
                 text="/cancel",
+                obsidian=deps.obsidian,
+                tz=deps.tz,
             )
         except Exception:
             logger.exception("/cancel cleanup failed")

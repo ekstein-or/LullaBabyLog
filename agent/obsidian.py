@@ -12,13 +12,13 @@ import contextlib
 import os
 import re
 import tempfile
-from collections.abc import Callable
-from datetime import date
+from collections.abc import Callable, Iterable
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from agent.config import load_runtime, load_voice
-from agent.models import StoredEvent
+from agent.models import BabyProfile, StoredEvent
 
 _BodyFormatter = Callable[[StoredEvent], str]
 
@@ -96,6 +96,85 @@ class ObsidianWriter:
             raise PathConfinementError(str(candidate))
         return candidate
 
+    # --- profile + growth mirrors ----------------------------------------
+
+    def write_profile(self, profiles: Iterable[BabyProfile], today: date) -> None:
+        """Rewrite ``Profile.md`` with a snapshot of every populated profile.
+
+        A "populated" profile is one with any field set beyond the
+        lazy-created defaults (consented_name, gender, dob, weight_g,
+        height_cm, or setup_complete_at). Empty profiles are skipped so
+        a fresh DB doesn't produce a stub file.
+        """
+        populated = [p for p in profiles if _profile_has_data(p)]
+        if not populated:
+            return
+        lines: list[str] = ["# Baby Profile", ""]
+        for profile in populated:
+            lines.extend(self._render_profile_block(profile, today))
+            lines.append("")
+        lines.append("Updates to weight and height are tracked in [[Growth]].")
+        path = self._safe_profile_path()
+        _atomic_write(path, "\n".join(lines) + "\n")
+
+    def append_growth(
+        self,
+        *,
+        when: datetime,
+        baby_key: str,
+        kind: str,
+        before: str,
+        after: str,
+        source: str,
+    ) -> None:
+        """Append a growth row to ``Growth.md``.
+
+        ``kind`` is "weight" or "height". ``before`` / ``after`` are
+        already-formatted strings (e.g. "4.2 kg", "unknown", "53 cm"),
+        ``source`` is "/setup", "log_event", or "set_baby_profile" — a
+        short tag describing how the change was recorded.
+        """
+        path = self._safe_growth_path()
+        when_local = when.astimezone(self._tz)
+        ts = when_local.strftime("%Y-%m-%d %H:%M")
+        row = f"- {ts} — `{baby_key}` {kind}: {before} → {after} _(via {source})_"
+        existing = path.read_text(encoding="utf-8") if path.exists() else _GROWTH_HEADER
+        if not existing.endswith("\n"):
+            existing += "\n"
+        _atomic_write(path, existing + row + "\n")
+
+    def _render_profile_block(self, profile: BabyProfile, today: date) -> list[str]:
+        name = profile.consented_name or profile.baby_key
+        lines = [f"## {name}", ""]
+        lines.append(f"- **Tag (DB key)**: `{profile.baby_key}`")
+        if profile.consented_name:
+            lines.append(f"- **Name**: {profile.consented_name}")
+        if profile.gender:
+            lines.append(f"- **Gender**: {profile.gender}")
+        if profile.dob:
+            lines.append(f"- **DOB**: {profile.dob.isoformat()} ({_age(profile.dob, today)})")
+        if profile.weight_g:
+            kg = profile.weight_g / 1000
+            lines.append(f"- **Current weight**: {kg:g} kg")
+        if profile.height_cm:
+            lines.append(f"- **Current height**: {profile.height_cm:g} cm")
+        if profile.setup_complete_at:
+            local = profile.setup_complete_at.astimezone(self._tz)
+            lines.append(f"- **Setup completed**: {local.strftime('%Y-%m-%d %H:%M')}")
+        return lines
+
+    def _safe_profile_path(self) -> Path:
+        return self._safe_meta_path("Profile.md")
+
+    def _safe_growth_path(self) -> Path:
+        return self._safe_meta_path("Growth.md")
+
+    def _safe_meta_path(self, filename: str) -> Path:
+        candidate = (self._baby_log_root / filename).resolve()
+        if candidate.parent != self._baby_log_root:
+            raise PathConfinementError(str(candidate))
+        return candidate
+
 
 def daily_note_path(vault_path: Path, day: date, *, baby_log_subdir: str | None = None) -> Path:
     subdir = baby_log_subdir if baby_log_subdir is not None else DEFAULT_BABY_LOG_SUBDIR
@@ -125,8 +204,17 @@ def _format_feed_body(event: StoredEvent) -> str:
     return " ".join(parts)
 
 
+_DIAPER_LABEL = {
+    "wet": "pee #1",
+    "dirty": "poo #2",
+    "both": "pee #1 + poo #2",
+}
+
+
 def _format_diaper_body(event: StoredEvent) -> str:
-    return f"Diaper ({event.diaper or '?'})"
+    kind = event.diaper or "?"
+    label = _DIAPER_LABEL.get(kind, kind)
+    return f"Diaper ({label})"
 
 
 def _format_weight_body(event: StoredEvent) -> str:
@@ -175,6 +263,38 @@ def _line_sort_key(line: str) -> tuple[int, int, str]:
     if not m:
         return (1, 0, line)
     return (0, int(m.group(1)) * 60 + int(m.group(2)), line)
+
+
+_GROWTH_HEADER = "# Growth log\n\nWeight and height changes over time.\n\n"
+
+
+def _profile_has_data(profile: BabyProfile) -> bool:
+    return bool(
+        profile.consented_name
+        or profile.gender
+        or profile.dob
+        or profile.weight_g
+        or profile.height_cm
+        or profile.setup_complete_at
+    )
+
+
+def _age(dob: date, today: date) -> str:
+    """Render age as 'N days', 'N weeks', or 'Y years M months'."""
+    delta_days = (today - dob).days
+    if delta_days < 0:
+        return "future date"
+    if delta_days < 14:
+        return f"{delta_days} days old"
+    if delta_days < 84:
+        weeks = delta_days // 7
+        return f"{weeks} weeks old"
+    if delta_days < 365 * 2:
+        months = delta_days // 30
+        return f"{months} months old"
+    years = delta_days // 365
+    months = (delta_days % 365) // 30
+    return f"{years}y {months}m old"
 
 
 def _atomic_write(path: Path, content: str) -> None:

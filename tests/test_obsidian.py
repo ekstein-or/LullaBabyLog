@@ -51,9 +51,19 @@ def test_format_feed_line() -> None:
 
 
 def test_format_diaper_line() -> None:
+    """Diapers render with the pee/poo + #1/#2 wording in Obsidian.
+
+    ``wet`` → pee #1, ``dirty`` → poo #2, ``both`` → pee #1 + poo #2.
+    """
     ts = datetime(2026, 5, 28, 6, 5, tzinfo=TZ)
-    e = _event(ts=ts, type_="diaper", amount_ml=None, food=None, diaper="both", logged_by="Mom")
-    assert format_event_line(e, TZ) == "- 06:05 🧷 Diaper (both) — Mom"
+    both = _event(ts=ts, type_="diaper", amount_ml=None, food=None, diaper="both", logged_by="Mom")
+    assert format_event_line(both, TZ) == "- 06:05 🧷 Diaper (pee #1 + poo #2) — Mom"
+    wet = _event(ts=ts, type_="diaper", amount_ml=None, food=None, diaper="wet", logged_by="Mom")
+    assert format_event_line(wet, TZ) == "- 06:05 🧷 Diaper (pee #1) — Mom"
+    dirty = _event(
+        ts=ts, type_="diaper", amount_ml=None, food=None, diaper="dirty", logged_by="Mom"
+    )
+    assert format_event_line(dirty, TZ) == "- 06:05 🧷 Diaper (poo #2) — Mom"
 
 
 def test_format_weight_line() -> None:

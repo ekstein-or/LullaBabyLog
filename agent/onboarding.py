@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import logging
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date as date_cls
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
 from agent.config import ProfileViewCopy, SetupCopy, VoiceConfig
@@ -32,8 +34,20 @@ from agent.models import (
     BabyProfile,
     SetBabyProfileArgs,
 )
+from agent.obsidian import ObsidianWriter
 
 logger = logging.getLogger(__name__)
+
+# Per-task holders so finalize can mirror to Obsidian without threading
+# the writer through every step handler. ContextVars are async-safe and
+# default to None when the caller (typically a test) doesn't supply
+# them, in which case the mirror is skipped.
+_REQUEST_OBSIDIAN: ContextVar[ObsidianWriter | None] = ContextVar(
+    "agent.onboarding.obsidian", default=None
+)
+_REQUEST_TZ: ContextVar[ZoneInfo | None] = ContextVar(
+    "agent.onboarding.tz", default=None
+)
 
 # Public step tokens written to ``onboarding_state.step``. The next-step
 # transition is encoded by :func:`_next_step`.
@@ -95,12 +109,16 @@ def start_setup(
     *,
     chat_id: int,
     hebrew: bool,
+    obsidian: ObsidianWriter | None = None,
+    tz: ZoneInfo | None = None,
 ) -> StepResult:
     """Begin (or restart) a /setup flow for ``chat_id``.
 
     If the operator already completed setup for the default baby, we
     say so and do nothing.
     """
+    _REQUEST_OBSIDIAN.set(obsidian)
+    _REQUEST_TZ.set(tz)
     copy = voice.setup.he if hebrew else voice.setup.en
     primary = db.get_baby_profile(_DEFAULT_BABY_KEY)
     if primary.setup_complete_at is not None:
@@ -154,12 +172,16 @@ def handle_step(
     *,
     chat_id: int,
     text: str,
+    obsidian: ObsidianWriter | None = None,
+    tz: ZoneInfo | None = None,
 ) -> StepResult | None:
     """Process one caregiver message inside an active /setup flow.
 
     Returns ``None`` when there's no active flow (caller should route to
     the LLM pipeline instead).
     """
+    _REQUEST_OBSIDIAN.set(obsidian)
+    _REQUEST_TZ.set(tz)
     cleaned = text.strip()
     if not cleaned:
         return None
@@ -500,7 +522,37 @@ def _persist_pending_to_profile(
         from agent.tools import _intent_fields_to_columns  # noqa: PLC0415
 
         column_fields.update(_intent_fields_to_columns(args.fields, clock.now()))
+    old_profile = db.get_baby_profile(baby_key)
     db.upsert_baby_profile(baby_key, column_fields)
+    _mirror_after_finalize(db, clock, baby_key, old_profile)
+
+
+def _mirror_after_finalize(
+    db: Database, clock: Clock, baby_key: str, old: BabyProfile
+) -> None:
+    """Write the Obsidian profile + growth deltas, if a writer was provided."""
+    obsidian = _REQUEST_OBSIDIAN.get()
+    tz = _REQUEST_TZ.get()
+    if obsidian is None or tz is None:
+        return
+    new = db.get_baby_profile(baby_key)
+    from agent.tools import (  # noqa: PLC0415
+        ToolContext,
+        mirror_profile_change,
+    )
+
+    # ``ToolContext`` carries the bits mirror_profile_change reads from:
+    # the db, the obsidian writer, the clock, the tz, and a logged_by
+    # string. The voice/runtime defaults are pulled from disk.
+    ctx = ToolContext(
+        db=db,
+        obsidian=obsidian,
+        clock=clock,
+        tz=tz,
+        baby=baby_key,
+        logged_by="setup",
+    )
+    mirror_profile_change(ctx, old, new, source="/setup")
 
 
 def _generic_second_step(

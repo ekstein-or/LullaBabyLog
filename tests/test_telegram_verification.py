@@ -143,7 +143,9 @@ async def test_caregiver_full_battery(harness: Harness) -> None:
     harness.clock.set(datetime(2026, 5, 28, 8, 45, tzinfo=TZ))
     reply = await harness.send("wet diaper now", user_id=MOM)
     assert "Diaper (wet) at 08:45, Mom." in reply
-    assert "08:45 🧷 Diaper (wet) — Mom" in harness.daily_note()
+    # Obsidian mirror surfaces pee/poo for clarity; the Telegram reply
+    # keeps the colloquial wording.
+    assert "08:45 🧷 Diaper (pee #1) — Mom" in harness.daily_note()
 
     # 4. Mom puts him down for a nap.
     harness.clock.set(datetime(2026, 5, 28, 9, 0, tzinfo=TZ))
