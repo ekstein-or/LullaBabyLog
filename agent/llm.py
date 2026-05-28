@@ -83,9 +83,7 @@ class AnthropicProvider:
                 if name not in ("log_event", "query_log", "edit_last"):
                     continue
                 tool_input = block.input if isinstance(block.input, dict) else {}
-                tool_calls.append(
-                    ToolCall(id=block.id, name=name, arguments=dict(tool_input))
-                )
+                tool_calls.append(ToolCall(id=block.id, name=name, arguments=dict(tool_input)))
             else:
                 text = getattr(block, "text", None)
                 if isinstance(text, str):

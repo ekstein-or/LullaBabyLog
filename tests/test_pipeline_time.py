@@ -51,17 +51,13 @@ def _deps(tmp_path: Path, now: datetime) -> PipelineDeps:
         WORKING_MEMORY_TURNS=12,
         LOG_LEVEL="INFO",
     )
-    return PipelineDeps(
-        llm=stub, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=TZ
-    )
+    return PipelineDeps(llm=stub, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=TZ)
 
 
 async def test_just_now_resolves_to_clock(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     deps = _deps(tmp_path, now)
-    await handle_message(
-        chat_id=1, user_id=22222222, text="fed him 130ml just now", deps=deps
-    )
+    await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml just now", deps=deps)
     event = deps.db.find_last_event("baby", "feed")
     assert event is not None
     assert event.ts == now
@@ -70,9 +66,7 @@ async def test_just_now_resolves_to_clock(tmp_path: Path) -> None:
 async def test_an_hour_ago_resolves_to_offset(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     deps = _deps(tmp_path, now)
-    await handle_message(
-        chat_id=1, user_id=22222222, text="fed him 130ml an hour ago", deps=deps
-    )
+    await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml an hour ago", deps=deps)
     event = deps.db.find_last_event("baby", "feed")
     assert event is not None
     assert event.ts == now - timedelta(hours=1)
@@ -81,9 +75,7 @@ async def test_an_hour_ago_resolves_to_offset(tmp_path: Path) -> None:
 async def test_at_h_m_resolves_to_today_local(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     deps = _deps(tmp_path, now)
-    await handle_message(
-        chat_id=1, user_id=22222222, text="fed him 130ml at 12:15", deps=deps
-    )
+    await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml at 12:15", deps=deps)
     event = deps.db.find_last_event("baby", "feed")
     assert event is not None
     assert event.ts.astimezone(TZ).strftime("%H:%M") == "12:15"
@@ -98,9 +90,7 @@ async def test_dst_spring_forward_ts_round_trips(tmp_path: Path) -> None:
     assert before.utcoffset() != after.utcoffset()
     for moment in (before, after):
         deps = _deps(tmp_path / f"d-{moment.hour}", moment)
-        await handle_message(
-            chat_id=1, user_id=22222222, text="fed him 130ml just now", deps=deps
-        )
+        await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml just now", deps=deps)
         event = deps.db.find_last_event("baby", "feed")
         assert event is not None
         assert event.ts == moment

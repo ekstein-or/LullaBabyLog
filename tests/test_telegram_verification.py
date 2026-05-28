@@ -64,9 +64,7 @@ def harness(tmp_path: Path) -> Harness:
     obsidian = ObsidianWriter(tmp_path / "vault", TZ)
     stub = StubLLMProvider(clock=clock, tz=TZ)
     settings = _settings(tmp_path)
-    deps = PipelineDeps(
-        llm=stub, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=TZ
-    )
+    deps = PipelineDeps(llm=stub, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=TZ)
     return Harness(deps=deps, clock=clock, vault=tmp_path / "vault")
 
 
@@ -102,9 +100,7 @@ class Harness:
         cur = self.deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()
         return int(cur[0])
 
-    def _build_update(
-        self, text: str, *, user_id: int, chat_id: int
-    ) -> tuple[Any, Any]:
+    def _build_update(self, text: str, *, user_id: int, chat_id: int) -> tuple[Any, Any]:
         message = AsyncMock()
         message.text = text
         message.reply_text = AsyncMock()

@@ -55,9 +55,7 @@ class PipelineDeps:
         return lock
 
 
-async def handle_message(
-    *, chat_id: int, user_id: int, text: str, deps: PipelineDeps
-) -> str:
+async def handle_message(*, chat_id: int, user_id: int, text: str, deps: PipelineDeps) -> str:
     text = text.strip()
     if not text:
         return ""
@@ -65,9 +63,7 @@ async def handle_message(
         return await _handle_message_locked(chat_id, user_id, text, deps)
 
 
-async def _handle_message_locked(
-    chat_id: int, user_id: int, text: str, deps: PipelineDeps
-) -> str:
+async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: PipelineDeps) -> str:
     logged_by = deps.settings.SENDER_MAP.get(str(user_id), "Caregiver")
     prompt_ctx = PromptContext(
         now_local=deps.clock.now().astimezone(deps.tz),
@@ -142,9 +138,7 @@ def _assistant_blocks(response: LLMResponse) -> dict[str, Any]:
     return {"role": "assistant", "content": blocks}
 
 
-async def _run_tool_calls(
-    calls: list[ToolCall], ctx: ToolContext
-) -> list[dict[str, Any]]:
+async def _run_tool_calls(calls: list[ToolCall], ctx: ToolContext) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     for call in calls:
         result = await dispatch_tool(call.name, call.arguments, ctx)

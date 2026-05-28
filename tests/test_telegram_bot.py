@@ -119,18 +119,12 @@ def test_authorize_known_chat_unknown_sender() -> None:
 
 
 def test_authorize_unknown_chat_unknown_sender() -> None:
-    assert not authorize(
-        99, 555, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP
-    ).accepted
+    assert not authorize(99, 555, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP).accepted
 
 
 def test_authorize_handles_missing_ids() -> None:
-    no_chat = authorize(
-        None, 22222222, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP
-    )
-    no_user = authorize(
-        ALLOWED_GROUP, None, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP
-    )
+    no_chat = authorize(None, 22222222, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP)
+    no_user = authorize(ALLOWED_GROUP, None, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP)
     assert not no_chat.accepted
     assert not no_user.accepted
 
@@ -193,9 +187,7 @@ async def test_text_message_for_non_text_update_does_nothing(deps: PipelineDeps)
     update.effective_message.reply_text.assert_not_called()
 
 
-async def test_logs_do_not_leak_token(
-    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_logs_do_not_leak_token(deps: PipelineDeps, caplog: pytest.LogCaptureFixture) -> None:
     deps.settings.TELEGRAM_BOT_TOKEN = SecretStr("DO_NOT_LEAK_TOKEN")
     update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps)
     with caplog.at_level("DEBUG"):

@@ -24,12 +24,18 @@ def test_cli_logs_a_feed_and_writes_obsidian(tmp_path: Path) -> None:
     db = tmp_path / "baby.db"
     code, output = _run(
         [
-            "--provider", "stub",
-            "--fixed-now", "2026-05-28T14:00:00+03:00",
-            "--db", str(db),
-            "--vault", str(vault),
-            "--user-id", "22222222",
-            "--once", "fed him 130ml of formula",
+            "--provider",
+            "stub",
+            "--fixed-now",
+            "2026-05-28T14:00:00+03:00",
+            "--db",
+            str(db),
+            "--vault",
+            str(vault),
+            "--user-id",
+            "22222222",
+            "--once",
+            "fed him 130ml of formula",
         ],
         cwd=project_root,
     )
@@ -46,12 +52,18 @@ def test_cli_chatter_is_silent(tmp_path: Path) -> None:
     db = tmp_path / "baby.db"
     code, output = _run(
         [
-            "--provider", "stub",
-            "--fixed-now", "2026-05-28T14:00:00+03:00",
-            "--db", str(db),
-            "--vault", str(vault),
-            "--user-id", "22222222",
-            "--once", "he's such a cute baby",
+            "--provider",
+            "stub",
+            "--fixed-now",
+            "2026-05-28T14:00:00+03:00",
+            "--db",
+            str(db),
+            "--vault",
+            str(vault),
+            "--user-id",
+            "22222222",
+            "--once",
+            "he's such a cute baby",
         ],
         cwd=project_root,
     )

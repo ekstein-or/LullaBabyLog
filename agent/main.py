@@ -73,9 +73,7 @@ def build_deps(settings: Settings) -> PipelineDeps:
         ollama_url=settings.OLLAMA_BASE_URL,
         ollama_model=settings.OLLAMA_MODEL,
     )
-    return PipelineDeps(
-        llm=llm, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=tz
-    )
+    return PipelineDeps(llm=llm, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=tz)
 
 
 def main() -> int:

@@ -135,9 +135,7 @@ async def _run(args: argparse.Namespace) -> int:
     obsidian = ObsidianWriter(settings.VAULT_PATH, tz)
     llm = _build_llm(args, settings, clock, tz)
 
-    deps = PipelineDeps(
-        llm=llm, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=tz
-    )
+    deps = PipelineDeps(llm=llm, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=tz)
 
     try:
         if args.once is not None:
@@ -193,9 +191,7 @@ async def _repl(deps: PipelineDeps, chat_id: int, user_id: int) -> None:
         if not line.strip():
             continue
         try:
-            reply = await handle_message(
-                chat_id=chat_id, user_id=user_id, text=line, deps=deps
-            )
+            reply = await handle_message(chat_id=chat_id, user_id=user_id, text=line, deps=deps)
         except Exception as exc:
             logger.exception("handler failed")
             print(f"bot> [error: {exc.__class__.__name__}]")

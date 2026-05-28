@@ -80,9 +80,7 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         logger.debug("send_chat_action failed; continuing")
 
     try:
-        reply = await handle_message(
-            chat_id=chat.id, user_id=user.id, text=message.text, deps=deps
-        )
+        reply = await handle_message(chat_id=chat.id, user_id=user.id, text=message.text, deps=deps)
     except Exception:
         logger.exception("pipeline crashed unexpectedly")
         reply = ERROR_REPLY
@@ -118,9 +116,7 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app = ApplicationBuilder().token(token).build()
     app.bot_data["deps"] = deps
     app.add_handler(CommandHandler("whoami", on_whoami))
-    app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message)
-    )
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
     return app
 
 

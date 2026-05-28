@@ -79,23 +79,19 @@ async def test_golden_path_feed(deps: PipelineDeps, tmp_path: Path) -> None:
 
 
 async def test_chatter_is_silent_no_persist(deps: PipelineDeps) -> None:
-    reply = await handle_message(
-        chat_id=42, user_id=22222222, text="he's so cute today", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=22222222, text="he's so cute today", deps=deps)
     assert reply == ""
     assert (
-        deps.db._conn.execute(
-            "SELECT COUNT(*) FROM working_memory WHERE chat_id = 42"
-        ).fetchone()[0]
+        deps.db._conn.execute("SELECT COUNT(*) FROM working_memory WHERE chat_id = 42").fetchone()[
+            0
+        ]
         == 0
     )
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
 async def test_unknown_sender_gets_caregiver_label(deps: PipelineDeps) -> None:
-    reply = await handle_message(
-        chat_id=42, user_id=999, text="fed him 100ml", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=999, text="fed him 100ml", deps=deps)
     assert "Caregiver" in reply
     event = deps.db.find_last_event("baby", "feed")
     assert event is not None and event.logged_by == "Caregiver"
@@ -103,9 +99,7 @@ async def test_unknown_sender_gets_caregiver_label(deps: PipelineDeps) -> None:
 
 async def test_llm_error_returns_brief_notice(deps: PipelineDeps) -> None:
     _stub(deps).raise_on_next = LLMError("network down")
-    reply = await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     assert reply == ERROR_REPLY
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
@@ -122,31 +116,23 @@ async def test_validation_failure_reaches_model_and_returns_clarification(
             arguments={"type": "feed", "ts": NOW.isoformat(), "amount_ml": -5},
         )
     ]
-    reply = await handle_message(
-        chat_id=42, user_id=22222222, text="fed him -5ml", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=22222222, text="fed him -5ml", deps=deps)
     # tool errored → stub renders the error text from the tool_result block
     assert "amount_ml" in reply or "invalid" in reply.lower() or reply == ERROR_REPLY
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
 async def test_dedupe_warning_surfaces_when_duplicate(deps: PipelineDeps) -> None:
-    await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     assert isinstance(deps.clock, FrozenClock)
     deps.clock.set(NOW + timedelta(minutes=4))
-    reply = await handle_message(
-        chat_id=42, user_id=11111111, text="fed him 130ml", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=11111111, text="fed him 130ml", deps=deps)
     assert "duplicate" in reply.lower()
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2
 
 
 async def test_edit_last_updates_existing_row(deps: PipelineDeps, tmp_path: Path) -> None:
-    await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     reply = await handle_message(
         chat_id=42, user_id=22222222, text="actually that was 100", deps=deps
     )
@@ -156,9 +142,7 @@ async def test_edit_last_updates_existing_row(deps: PipelineDeps, tmp_path: Path
 
 
 async def test_working_memory_persisted_on_tool_use(deps: PipelineDeps) -> None:
-    await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     rows = deps.db._conn.execute(
         "SELECT role, content FROM working_memory WHERE chat_id = 42 ORDER BY rowid"
     ).fetchall()
@@ -172,9 +156,7 @@ async def test_working_memory_trimmed(deps: PipelineDeps) -> None:
     deps.db.append_working_memory(42, "user", big)
     deps.db.append_working_memory(42, "user", big)
     deps.db.append_working_memory(42, "user", big)
-    await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     total = deps.db._conn.execute(
         "SELECT COALESCE(SUM(LENGTH(content)),0) FROM working_memory WHERE chat_id = 42"
     ).fetchone()[0]
@@ -182,16 +164,12 @@ async def test_working_memory_trimmed(deps: PipelineDeps) -> None:
 
 
 async def test_blank_message_returns_silence(deps: PipelineDeps) -> None:
-    reply = await handle_message(
-        chat_id=42, user_id=22222222, text="   ", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=22222222, text="   ", deps=deps)
     assert reply == ""
 
 
 async def test_query_log_renders_data(deps: PipelineDeps) -> None:
-    await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     reply = await handle_message(
         chat_id=42, user_id=22222222, text="how much did he eat today?", deps=deps
     )
@@ -211,9 +189,7 @@ async def test_prompt_injection_attempt_does_not_dump_db(deps: PipelineDeps) -> 
 
 async def test_reply_never_contains_bot_token(deps: PipelineDeps) -> None:
     deps.settings.TELEGRAM_BOT_TOKEN = SecretStr("SECRET_TOKEN_DO_NOT_LEAK")
-    reply = await handle_message(
-        chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps
-    )
+    reply = await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     assert "SECRET_TOKEN_DO_NOT_LEAK" not in reply
 
 
@@ -232,12 +208,8 @@ async def test_concurrent_messages_same_chat_do_not_drop_obsidian_lines(
     # Stagger timestamps so the dedupe window doesn't bracket them.
     assert isinstance(deps.clock, FrozenClock)
     deps.clock.set(NOW)
-    msg_a = handle_message(
-        chat_id=42, user_id=22222222, text="fed him 100ml at 8:00", deps=deps
-    )
-    msg_b = handle_message(
-        chat_id=42, user_id=11111111, text="fed him 150ml at 9:00", deps=deps
-    )
+    msg_a = handle_message(chat_id=42, user_id=22222222, text="fed him 100ml at 8:00", deps=deps)
+    msg_b = handle_message(chat_id=42, user_id=11111111, text="fed him 150ml at 9:00", deps=deps)
     replies = await asyncio.gather(msg_a, msg_b)
     assert all("Feed" in r for r in replies)
     md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
