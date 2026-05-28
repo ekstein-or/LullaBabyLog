@@ -10,9 +10,12 @@ run it, and contribute without surprises.
 Set the project up locally with [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-uv sync --extra dev
+uv sync                       # creates .venv, installs runtime + dev groups
 uv run pre-commit install
 ```
+
+`uv` reads `.python-version` (currently `3.13`) and auto-provisions the
+matching interpreter if your system doesn't have it.
 
 Run the same gates CI runs:
 

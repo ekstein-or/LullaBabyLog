@@ -41,7 +41,7 @@ def db_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def clean_env(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Strip all LULLABOT/TELEGRAM/ANTHROPIC/OLLAMA env so config tests are hermetic."""
     keys_to_drop = [
         k

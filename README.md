@@ -58,7 +58,7 @@ Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loa
 ## Setup
 
 ### 0. Prerequisites
-- Python 3.11+ (tested on 3.14)
+- Python 3.13+ (pinned via `.python-version`; `uv` will auto-provision it if missing)
 - [`uv`](https://docs.astral.sh/uv/) for dependency management (recommended). Falls back to `pip` + `venv` if you prefer.
 - A Telegram account
 - Either an Anthropic API key, or a local Ollama instance with a model that supports OpenAI-shape tool calling (e.g. `qwen2.5`)
@@ -67,12 +67,13 @@ Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loa
 
 **With `uv` (recommended):**
 ```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh   # if you don't have uv
 git clone <your-fork>
 cd LullaBot
-uv sync --extra dev    # creates .venv, installs the project + dev tools
+uv sync                # creates .venv, installs runtime + dev groups from uv.lock
 ```
 
-That single command creates `.venv/`, installs all dependencies pinned in `pyproject.toml`, generates `uv.lock` on first run (commit it), and is reproducible across machines. Subsequent `uv sync` calls are near-instant.
+That single command creates `.venv/`, installs every dependency at the version locked in `uv.lock`, and is reproducible across machines. Subsequent `uv sync` calls are near-instant.
 
 **With `pip` (fallback):**
 ```bash
@@ -87,7 +88,7 @@ pip install -e ".[dev]"
 The CLI harness runs the full pipeline (LLM → tools → SQLite → Obsidian) with a deterministic stub so you can see it work before wiring Telegram:
 
 ```bash
-# With uv (no venv activation needed):
+# With uv (no venv activation needed; auto-provisions Python 3.13 if missing):
 uv run python -m agent.cli --provider stub --fixed-now '2026-05-28T14:00:00+03:00' \
   --db /tmp/lb.db --vault /tmp/lb-vault \
   --once 'fed him 130ml of formula at 12:15'
@@ -124,10 +125,11 @@ Required:
 ### 5. Run
 
 ```bash
-# With uv:
-uv run python -m agent.main
+# With uv (no venv activation needed):
+uv run lullabot
 
 # Or with the venv activated:
+lullabot          # console script installed by pip/uv
 python -m agent.main
 ```
 
@@ -137,8 +139,8 @@ For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process
 
 | What | Command |
 |---|---|
-| Install / refresh the env | `uv sync --extra dev` |
-| Run the bot | `uv run python -m agent.main` |
+| Install / refresh the env | `uv sync` |
+| Run the bot | `uv run lullabot` |
 | CLI harness, one-off | `uv run python -m agent.cli --provider stub --once 'fed 130ml'` |
 | Tests | `uv run pytest -q` |
 | Lint + format check | `uv run ruff check . && uv run ruff format --check .` |
@@ -146,7 +148,7 @@ For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process
 | Security | `uv run bandit -r agent/ --skip B101 && uv run pip-audit` |
 | Add a runtime dep | `uv add httpx` |
 | Add a dev dep | `uv add --dev pytest-mock` |
-| Bump everything | `uv lock --upgrade && uv sync --extra dev` |
+| Bump everything | `uv lock --upgrade && uv sync` |
 | Activate the venv (optional) | `source .venv/bin/activate` |
 
 `uv run <cmd>` automatically uses `.venv/` without activation.
