@@ -48,8 +48,12 @@ def _ctx(first_event: bool = False) -> PromptContext:
 
 def test_prefix_contains_persona_paragraph() -> None:
     prefix, _ = build_system_prompt(_ctx())
-    assert "pediatric night nurse" in prefix
     assert "<persona>" in prefix and "</persona>" in prefix
+    # Persona leans "trusted friend who's been there"; explicit anti-stiff
+    # cues are listed inline so the model knows to drop the corporate ✓/Got it.
+    lower = prefix.lower()
+    assert "trusted friend" in lower or "calm" in lower
+    assert "stiff" in lower or "performative" in lower
 
 
 def test_prefix_contains_never_do_block() -> None:
@@ -159,24 +163,41 @@ def _event(**kwargs: Any) -> StoredEvent:
 
 def test_confirm_feed_seed_shape() -> None:
     seed = _confirm_log(_event(), TZ)
-    assert seed == "✓ Feed 130 ml (formula) at 14:00, Dad."
+    assert seed == "130 ml (formula) at 14:00, Dad 🍼"
 
 
-def test_confirm_diaper_seed_uses_comma_punctuation() -> None:
+def test_confirm_diaper_seed_uses_pee_label() -> None:
     e = _event(type="diaper", amount_ml=None, food=None, diaper="wet")
     seed = _confirm_log(e, TZ)
-    assert seed == "✓ Diaper (wet) at 14:00, Dad."
+    assert seed == "Pee 🧷 at 14:00, Dad"
+
+
+def test_confirm_diaper_seed_uses_poo_emoji_for_dirty() -> None:
+    e = _event(type="diaper", amount_ml=None, food=None, diaper="dirty")
+    seed = _confirm_log(e, TZ)
+    assert seed == "Poo 💩 at 14:00, Dad"
+
+
+def test_confirm_diaper_seed_uses_combined_label_for_both() -> None:
+    e = _event(type="diaper", amount_ml=None, food=None, diaper="both")
+    seed = _confirm_log(e, TZ)
+    assert seed == "Pee + poo 🧷💩 at 14:00, Dad"
 
 
 def test_confirm_weight_seed_uses_space_unit() -> None:
     e = _event(type="weight", amount_ml=None, food=None, weight_g=4200)
     seed = _confirm_log(e, TZ)
-    assert seed == "✓ Weight 4.2 kg at 14:00, Dad."
+    assert seed == "4.2 kg at 14:00, Dad ⚖️"
 
 
-def test_confirm_sleep_seeds_period_terminated() -> None:
-    assert _confirm_log(_event(type="sleep_start", amount_ml=None, food=None), TZ).endswith("Dad.")
-    assert _confirm_log(_event(type="sleep_end", amount_ml=None, food=None), TZ).endswith("Dad.")
+def test_confirm_sleep_seeds_carry_category_emoji() -> None:
+    """Sleep confirmations are warmer now — no stiff period, just the emoji."""
+    start = _confirm_log(_event(type="sleep_start", amount_ml=None, food=None), TZ)
+    end = _confirm_log(_event(type="sleep_end", amount_ml=None, food=None), TZ)
+    assert start.endswith("💤")
+    assert end.endswith("💤")
+    assert "Dad" in start
+    assert "Dad" in end
 
 
 # --- pipeline integration --------------------------------------------------

@@ -314,10 +314,20 @@ def _seed_weight(
     return templates.weight.format(kg=f"{kg:g}", **common)
 
 
+# Chat-facing diaper labels. Wet → safety pin, dirty → poop emoji,
+# both → both. The DB still stores "wet" / "dirty" / "both".
+_DIAPER_CHAT_LABEL = {
+    "wet": "Pee 🧷",
+    "dirty": "Poo 💩",
+    "both": "Pee + poo 🧷💩",
+}
+
+
 def _seed_diaper(
     event: StoredEvent, common: dict[str, Any], templates: ConfirmationTemplates
 ) -> str:
-    return templates.diaper.format(diaper=event.diaper, **common)
+    label = _DIAPER_CHAT_LABEL.get(event.diaper or "", event.diaper or "?")
+    return templates.diaper.format(diaper=label, **common)
 
 
 _SeedBuilder = Callable[[StoredEvent, dict[str, Any], ConfirmationTemplates], str]

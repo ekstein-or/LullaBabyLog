@@ -42,7 +42,7 @@ async def test_log_event_happy_path(ctx: ToolContext) -> None:
         ctx,
     )
     assert res.ok
-    assert res.confirmation == "✓ Feed 130 ml (formula) at 14:00, Dad."
+    assert res.confirmation == "130 ml (formula) at 14:00, Dad 🍼"
     assert ctx.db.find_last_event("baby", "feed") is not None
 
 
@@ -63,7 +63,7 @@ async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
         {"type": "feed", "ts": NOW.isoformat(), "amount_ml": 130, "food": "formula"},
         ctx,
     )
-    assert first.ok and "duplicate" not in (first.confirmation or "")
+    assert first.ok and "⚠" not in (first.confirmation or "")
     later_ts = NOW + timedelta(minutes=4)
     later_ctx = ToolContext(
         db=ctx.db,
@@ -79,7 +79,8 @@ async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
         later_ctx,
     )
     assert second.ok
-    assert "duplicate" in (second.confirmation or "")
+    assert "⚠" in (second.confirmation or "")
+    assert "kept yours" in (second.confirmation or "").lower()
     # both rows persisted
     assert len(ctx.db._conn.execute("SELECT id FROM events WHERE type='feed'").fetchall()) == 2
 

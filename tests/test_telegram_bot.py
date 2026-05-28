@@ -176,7 +176,7 @@ async def test_known_user_known_chat_processed(deps: PipelineDeps) -> None:
     await on_text_message(update, ctx)
     update.effective_message.reply_text.assert_awaited_once()
     args, _kwargs = update.effective_message.reply_text.call_args
-    assert "Feed 130 ml" in args[0]
+    assert "130 ml" in args[0]
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
 
 
@@ -296,7 +296,7 @@ async def test_conversation_log_captures_outbound_pipeline_reply(
         await on_text_message(update, ctx)
     assert "out:" in caplog.text
     assert "source=pipeline" in caplog.text
-    assert "Feed 130 ml" in caplog.text
+    assert "130 ml" in caplog.text
 
 
 async def test_conversation_log_marks_silence_explicitly(

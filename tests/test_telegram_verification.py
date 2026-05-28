@@ -132,40 +132,40 @@ async def test_caregiver_full_battery(harness: Harness) -> None:
     assert reply == ""
     assert harness.event_count() == 0
 
-    # 2. Dad logs first feed. Telegram reply uses the new tone; Obsidian
-    #    mirror keeps its canonical shape with category emoji.
+    # 2. Dad logs first feed. Telegram reply uses the new light tone
+    #    ("130 ml at 08:00, Dad 🍼"); Obsidian mirror keeps its canonical
+    #    shape with category emoji.
     harness.clock.set(datetime(2026, 5, 28, 8, 0, tzinfo=TZ))
     reply = await harness.send("fed him 120ml at 8:00")
-    assert "Feed 120 ml (formula) at 08:00, Dad." in reply
+    assert "120 ml (formula) at 08:00, Dad 🍼" in reply
     assert "08:00 🍼 Feed 120ml (formula) — Dad" in harness.daily_note()
 
-    # 3. Mom logs a wet diaper.
+    # 3. Mom logs a wet diaper. Chat says "Pee" with 🧷; Obsidian says
+    #    "pee #1" for forensic clarity.
     harness.clock.set(datetime(2026, 5, 28, 8, 45, tzinfo=TZ))
     reply = await harness.send("wet diaper now", user_id=MOM)
-    assert "Diaper (wet) at 08:45, Mom." in reply
-    # Obsidian mirror surfaces pee/poo for clarity; the Telegram reply
-    # keeps the colloquial wording.
+    assert "Pee 🧷 at 08:45, Mom" in reply
     assert "08:45 🧷 Diaper (pee #1) — Mom" in harness.daily_note()
 
     # 4. Mom puts him down for a nap.
     harness.clock.set(datetime(2026, 5, 28, 9, 0, tzinfo=TZ))
     reply = await harness.send("down for a nap", user_id=MOM)
-    assert "Sleep start at 09:00, Mom." in reply
+    assert "Naptime at 09:00, Mom 💤" in reply
 
     # 5. Mom logs wake-up.
     harness.clock.set(datetime(2026, 5, 28, 10, 30, tzinfo=TZ))
     reply = await harness.send("he just woke up", user_id=MOM)
-    assert "Sleep end at 10:30, Mom." in reply
+    assert "Up at 10:30, Mom 💤" in reply
 
     # 6. Dad weighs him.
     harness.clock.set(datetime(2026, 5, 28, 11, 0, tzinfo=TZ))
     reply = await harness.send("weighed him today at 4.2kg")
-    assert "Weight 4.2 kg at 11:00, Dad." in reply
+    assert "4.2 kg at 11:00, Dad ⚖️" in reply
 
     # 7. Dad logs the second feed.
     harness.clock.set(datetime(2026, 5, 28, 11, 30, tzinfo=TZ))
     reply = await harness.send("fed him 130ml")
-    assert "Feed 130 ml" in reply
+    assert "130 ml" in reply
     assert "11:30 🍼 Feed 130ml" in harness.daily_note()
 
     # 8. Chatter is ignored.
@@ -208,7 +208,8 @@ async def test_caregiver_full_battery(harness: Harness) -> None:
     # 15. Dedupe: Mom logs the same feed within 5 min — surfaced, both rows kept.
     harness.clock.set(datetime(2026, 5, 28, 11, 32, tzinfo=TZ))
     reply = await harness.send("fed him 100ml", user_id=MOM)
-    assert "duplicate" in reply.lower()
+    assert "⚠" in reply
+    assert "kept yours" in reply.lower() or "just logged" in reply.lower()
     assert (
         harness.deps.db._conn.execute(
             "SELECT COUNT(*) FROM events WHERE type='feed' AND amount_ml=100"

@@ -206,8 +206,8 @@ def _format_feed_body(event: StoredEvent) -> str:
 
 _DIAPER_LABEL = {
     "wet": "pee #1",
-    "dirty": "poo #2",
-    "both": "pee #1 + poo #2",
+    "dirty": "poo #2 💩",
+    "both": "pee #1 + poo #2 💩",
 }
 
 

@@ -59,7 +59,7 @@ _SYSTEM_TMPL_LINE = (
 )
 
 _GOOD_VOICE = """\
-version = "2.2"
+version = "2.3"
 error_reply = "x"
 turn_reminder = "x"
 prompt_cache = true
@@ -210,7 +210,7 @@ def test_loaders_return_typed_models(cfg_dir: Path) -> None:
 
 
 def test_load_voice_rejects_unsupported_version(cfg_dir: Path) -> None:
-    _seed(cfg_dir, "voice.toml", _GOOD_VOICE.replace('version = "2.2"', 'version = "9.9"'))
+    _seed(cfg_dir, "voice.toml", _GOOD_VOICE.replace('version = "2.3"', 'version = "9.9"'))
     with pytest.raises(ValueError, match=r"version '9\.9' unsupported"):
         load_voice()
 

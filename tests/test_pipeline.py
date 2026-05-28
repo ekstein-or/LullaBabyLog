@@ -70,7 +70,7 @@ async def test_golden_path_feed(deps: PipelineDeps, tmp_path: Path) -> None:
     reply = await handle_message(
         chat_id=42, user_id=22222222, text="fed him 130ml of formula", deps=deps
     )
-    assert reply == "✓ Feed 130 ml (formula) at 14:00, Dad."
+    assert reply == "130 ml (formula) at 14:00, Dad 🍼"
     assert deps.db.find_last_event("baby", "feed") is not None
     md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
     # Obsidian mirror is unchanged — category emojis + canonical bullet shape.
@@ -126,7 +126,9 @@ async def test_dedupe_warning_surfaces_when_duplicate(deps: PipelineDeps) -> Non
     assert isinstance(deps.clock, FrozenClock)
     deps.clock.set(NOW + timedelta(minutes=4))
     reply = await handle_message(chat_id=42, user_id=11111111, text="fed him 130ml", deps=deps)
-    assert "duplicate" in reply.lower()
+    # New dedupe template leads with ⚠ and "kept yours", no "duplicate" word.
+    assert "⚠" in reply
+    assert "kept yours" in reply.lower() or "just logged" in reply.lower()
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2
 
 
@@ -210,7 +212,7 @@ async def test_concurrent_messages_same_chat_do_not_drop_obsidian_lines(
     msg_a = handle_message(chat_id=42, user_id=22222222, text="fed him 100ml at 8:00", deps=deps)
     msg_b = handle_message(chat_id=42, user_id=11111111, text="fed him 150ml at 9:00", deps=deps)
     replies = await asyncio.gather(msg_a, msg_b)
-    assert all("Feed" in r for r in replies)
+    assert all("ml" in r and "🍼" in r for r in replies)
     md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
     assert "08:00" in md and "Feed 100ml" in md
     assert "09:00" in md and "Feed 150ml" in md

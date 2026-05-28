@@ -361,6 +361,6 @@ async def test_pipeline_does_not_break_when_profile_does_not_exist(
         tz=TZ,
     )
     reply = await handle_message(chat_id=42, user_id=22222222, text="fed 130ml", deps=deps)
-    assert "Feed 130 ml" in reply
+    assert "130 ml" in reply
     profile = deps.db.get_baby_profile("baby")
     assert profile.consented_name is None  # unchanged

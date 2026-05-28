@@ -58,8 +58,8 @@ def test_normalize_reply_collapses_silent_markers(raw: str) -> None:
 @pytest.mark.parametrize(
     "raw",
     [
-        "Feed 130 ml at 14:00, Dad.",
-        "✓ Feed 130 ml at 14:00, Dad.",
+        "130 ml at 14:00, Dad 🍼",
+        "130 ml (formula) at 14:00, Dad 🍼",
         "Got it.",
         "האכלה 130 מל בשעה 14:00.",
         "1.",
@@ -147,8 +147,8 @@ async def test_pipeline_returns_empty_when_model_outputs_silent_marker(
 
 
 async def test_pipeline_passes_real_reply_through(tmp_path: Path) -> None:
-    deps = _deps(tmp_path, "Got it — Feed 130 ml at 14:00, Dad. 🍼")
+    deps = _deps(tmp_path, "130 ml (formula) at 14:00, Dad 🍼")
     reply = await handle_message(
         chat_id=42, user_id=22222222, text="fed 130ml", deps=deps
     )
-    assert reply == "Got it — Feed 130 ml at 14:00, Dad. 🍼"
+    assert reply == "130 ml (formula) at 14:00, Dad 🍼"

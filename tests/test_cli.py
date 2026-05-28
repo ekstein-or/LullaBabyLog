@@ -40,8 +40,8 @@ def test_cli_logs_a_feed_and_writes_obsidian(tmp_path: Path) -> None:
         cwd=project_root,
     )
     assert code == 0, output
-    # Telegram-style reply uses the new tone: "Feed 130 ml ..."
-    assert "Feed 130 ml" in output, output
+    # Telegram-style reply uses the lighter tone: "130 ml (formula) at ... 🍼"
+    assert "130 ml" in output, output
     md = (vault / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
     # Obsidian mirror keeps its canonical shape: "Feed 130ml (formula)"
     assert "Feed 130ml" in md
