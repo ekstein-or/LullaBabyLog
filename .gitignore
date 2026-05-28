@@ -4,6 +4,10 @@
 .env.*.local
 CLAUDE.local.md
 
+# Claude Code runtime state
+.claude/scheduled_tasks.lock
+.claude/sessions/
+
 # Data and vault contents
 data/
 *.db

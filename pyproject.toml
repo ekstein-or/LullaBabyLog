@@ -41,9 +41,10 @@ target-version = "py311"
 extend-exclude = ["vault", "data"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "S", "RET", "SIM", "TCH", "PL", "RUF"]
+# Note: TC rules disabled — Pydantic needs runtime annotations.
+select = ["E", "F", "W", "I", "B", "UP", "S", "RET", "SIM", "PL", "RUF"]
 ignore = [
-  "S101",   # asserts ok
+  "S101",    # asserts ok
   "PLR2004", # magic values ok in tests / small constants
   "PLR0913", # many args ok for dependency-injection constructors
 ]
