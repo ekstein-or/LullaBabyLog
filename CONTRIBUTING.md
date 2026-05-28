@@ -121,6 +121,37 @@ Be terse. Be specific. Be kind. If a comment asks for a change, explain
 the underlying concern (correctness, security, readability) — not just
 the fix.
 
+## Working with Claude Code (or any LLM agent)
+
+This repo is set up for productive collaboration with Claude Code, and
+the same habits work with any coding agent. The non-negotiables in
+[CLAUDE.md](CLAUDE.md) are the agent's always-loaded contract — read it
+before opening a PR generated with agent help.
+
+A few habits we expect:
+
+1. **Plan before coding** on any multi-file change. Skim
+   `agent/pipeline.py` and the touched modules first; outline the
+   approach in the PR description or commit body.
+2. **Module + tests together.** Don't merge code without the tests
+   that prove it works. The agent must *show* test output, not assert
+   that tests would pass.
+3. **Verify, don't claim.** After a change, run the full gate
+   (`ruff`, `mypy`, `pytest`, `bandit`, `pip-audit`) and paste the
+   tail of the output into the PR. "It should work" is not evidence.
+4. **Adversarial pass on security boundaries.** For any change that
+   touches the authorization filter, LLM tool validation, SQL, or
+   filesystem writes, do a focused review (or ask the agent to) of
+   just those surfaces against [SECURITY.md](SECURITY.md). Failure
+   paths get explicit tests.
+5. **Course-correct early.** If an agent is heading the wrong way,
+   stop and redirect rather than piling on corrections. Small, scoped
+   PRs are easier to review and easier to revert.
+
+If you add or edit Claude Code subagents under `.claude/agents/`,
+scope them to read + grep where possible and document the intended
+use in the agent file itself.
+
 ## Releases
 
 We tag with `vX.Y.Z` and write a [CHANGELOG.md](CHANGELOG.md) entry.

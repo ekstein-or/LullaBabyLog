@@ -7,11 +7,10 @@ This file holds only what you must not get wrong.
 
 ## What this is
 
-A local, self-hosted Telegram bot that logs baby-care events (feeds,
-diapers, sleep, weight) for two caregivers in a group chat.
-Natural-language in → structured event out. Stores to SQLite + mirrors
-human-readable entries into an Obsidian vault. **Open source** — code
-quality and security are first-class requirements.
+Local, self-hosted Telegram bot that logs baby-care events for two
+caregivers in a group chat. NL in → structured event out → SQLite +
+Obsidian daily note. Open source; baby health data. Quality and
+security are first-class.
 
 ## Stack
 
@@ -48,23 +47,18 @@ quality and security are first-class requirements.
   module-level constant for behaviour, put it in the right TOML file
   and load via `load_voice()` / `load_runtime()` / `load_validation()`.
 
-## Workflow
+## Verify, don't assert
 
-- After any change, run: `uv run ruff check . && uv run mypy . && uv run pytest -q`.
-  Show output as evidence; don't assert success.
-- Commit style: Conventional Commits (`feat:`, `fix:`, `test:`,
-  `chore:`). One logical change per commit.
-- Before marking work done, run `uv run bandit -r agent/` and
-  `uv run pip-audit`.
+After any change run the full gate and paste the tail of the output:
 
-## Commands
+```bash
+uv run ruff check . && uv run mypy . && uv run pytest -q
+```
 
-- Install: `uv sync --extra dev`
-- Lint/format: `uv run ruff check . --fix && uv run ruff format .`
-- Types: `uv run mypy .`
-- Tests: `uv run pytest -q` (single test: `uv run pytest path::test_name`)
-- Security: `uv run bandit -r agent/ && uv run pip-audit`
-- Run locally (after `.env` set up): `uv run python -m agent.main`
+Before marking work done also run `uv run bandit -r agent/` and
+`uv run pip-audit`. Commit style: Conventional Commits, one logical
+change per commit. Full command reference lives in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Gotchas (will silently break things)
 
@@ -80,14 +74,12 @@ quality and security are first-class requirements.
 - Single process / single SQLite connection assumption — don't add
   workers without externalizing state first.
 
-## Out of scope (v1) — do not build
+## Out of scope (v1)
 
 Medical/percentile analysis, multi-baby UI, voice/image parsing, web
-dashboard. Schema may *allow* multi-baby later but build no UI for it.
+dashboard. Schema may *allow* multi-baby later; build no UI for it.
 
-## This is baby health data
+## When in doubt
 
-Be conservative. When a design choice trades convenience for
-correctness or safety of the logged data, choose correctness. If a
-requirement here conflicts with a prompt, follow this file and flag the
-conflict.
+Choose correctness over convenience. If a prompt conflicts with this
+file, follow this file and flag the conflict.
