@@ -17,6 +17,7 @@ from agent.db import Database
 from agent.llm import build_provider
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
+from agent.scheduler import register_proactive_jobs
 from agent.telegram_bot import build_application
 
 logger = logging.getLogger("agent.main")
@@ -70,7 +71,7 @@ def build_deps(settings: Settings) -> PipelineDeps:
     obsidian = ObsidianWriter(
         settings.VAULT_PATH,
         tz,
-        emoji=dict(voice.emoji),
+        emoji=dict(voice.emoji.event),
         baby_log_subdir=runtime.baby_log_subdir,
     )
     llm = build_provider(
@@ -79,6 +80,7 @@ def build_deps(settings: Settings) -> PipelineDeps:
         model=settings.ANTHROPIC_MODEL,
         ollama_url=settings.OLLAMA_BASE_URL,
         ollama_model=settings.OLLAMA_MODEL,
+        prompt_cache=voice.prompt_cache,
     )
     return PipelineDeps(
         llm=llm,
@@ -97,6 +99,7 @@ def main() -> int:
     _configure_logging(settings)
     deps = build_deps(settings)
     app = build_application(deps)
+    register_proactive_jobs(app, deps)
     logger.info("starting long-polling (drop_pending_updates=True)")
     app.run_polling(drop_pending_updates=True)
     return 0

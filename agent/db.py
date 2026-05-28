@@ -83,8 +83,30 @@ CREATE TABLE IF NOT EXISTS baby_profiles (
     weight_g                REAL,
     height_cm               REAL,
     optional_fields_offered_at TEXT,
+    setup_complete_at       TEXT,
     created_at              TEXT NOT NULL,
     updated_at              TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS onboarding_state (
+    chat_id           INTEGER NOT NULL,
+    baby_key          TEXT    NOT NULL,
+    step              TEXT    NOT NULL,
+    pending_name      TEXT,
+    pending_gender    TEXT,
+    pending_dob       TEXT,
+    pending_weight_g  REAL,
+    pending_height_cm REAL,
+    pending_baby_key  TEXT,
+    updated_at        TEXT    NOT NULL,
+    PRIMARY KEY (chat_id, baby_key)
+);
+
+CREATE TABLE IF NOT EXISTS proactive_state (
+    chat_id   INTEGER NOT NULL,
+    slot      TEXT    NOT NULL,
+    sent_at   TEXT    NOT NULL,
+    PRIMARY KEY (chat_id, slot)
 );
 """
 
@@ -102,6 +124,37 @@ PROFILE_EDITABLE_COLUMNS: frozenset[str] = frozenset(
         "name_consented_at",
         "name_offer_declined_at",
         "optional_fields_offered_at",
+        "setup_complete_at",
+    }
+)
+
+# Allowed onboarding-state step tokens. The state machine writes one of
+# these to ``onboarding_state.step``; anything else is rejected.
+ONBOARDING_STEPS: frozenset[str] = frozenset(
+    {
+        "name",
+        "gender",
+        "dob",
+        "weight",
+        "height",
+        "twins",
+        "baby2_name",
+        "baby2_gender",
+        "baby2_dob",
+        "baby2_weight",
+        "baby2_height",
+        "done",
+    }
+)
+
+ONBOARDING_PENDING_COLUMNS: frozenset[str] = frozenset(
+    {
+        "pending_name",
+        "pending_gender",
+        "pending_dob",
+        "pending_weight_g",
+        "pending_height_cm",
+        "pending_baby_key",
     }
 )
 
@@ -128,6 +181,24 @@ class Database:
     def init_schema(self) -> None:
         with self._conn:
             self._conn.executescript(_SCHEMA)
+        self._migrate_add_column("baby_profiles", "setup_complete_at", "TEXT")
+
+    def _migrate_add_column(self, table: str, column: str, decl: str) -> None:
+        """Idempotently add ``column`` to ``table`` if it isn't there yet.
+
+        SQLite has no ``ADD COLUMN IF NOT EXISTS``; we check ``PRAGMA
+        table_info`` first. Schema names are literals from this file,
+        never caller input.
+        """
+        cur = self._conn.execute(f"PRAGMA table_info({table})")  # nosec B608
+        existing = {row["name"] for row in cur.fetchall()}
+        if column in existing:
+            return
+        with self._conn:
+            # table/column/decl are all module-private literals.
+            self._conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {decl}"  # nosec B608
+            )
 
     # --- events -----------------------------------------------------------
 
@@ -358,6 +429,7 @@ class Database:
             "name_consented_at",
             "name_offer_declined_at",
             "optional_fields_offered_at",
+            "setup_complete_at",
         ):
             if col in fields:
                 set_clauses.append(f"{col} = ?")
@@ -378,6 +450,124 @@ class Database:
             self._conn.execute(sql, values)
         return self.get_baby_profile(baby_key)
 
+    def list_baby_profiles(self) -> list[BabyProfile]:
+        """All profile rows, ordered by id. Used to detect twin setups."""
+        rows = self._conn.execute(
+            "SELECT * FROM baby_profiles ORDER BY id ASC"
+        ).fetchall()
+        return [_row_to_profile(r) for r in rows]
+
+    # --- onboarding state -------------------------------------------------
+
+    def get_onboarding_state(self, chat_id: int, baby_key: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM onboarding_state WHERE chat_id = ? AND baby_key = ?",
+            (chat_id, baby_key),
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def upsert_onboarding_state(
+        self,
+        chat_id: int,
+        baby_key: str,
+        *,
+        step: str,
+        pending: dict[str, Any] | None = None,
+    ) -> None:
+        """Insert or update the per-chat onboarding row.
+
+        ``step`` must be one of :data:`ONBOARDING_STEPS`. ``pending`` may
+        carry a subset of :data:`ONBOARDING_PENDING_COLUMNS`. Both are
+        whitelisted before any SQL is built — column names never come from
+        the caller (or the model).
+        """
+        if step not in ONBOARDING_STEPS:
+            raise ValueError(f"unknown onboarding step: {step!r}")
+        pending = pending or {}
+        unknown = set(pending) - ONBOARDING_PENDING_COLUMNS
+        if unknown:
+            raise ValueError(f"refusing to set unknown pending cols: {sorted(unknown)}")
+        now_iso = self._clock.now().isoformat()
+        existing = self.get_onboarding_state(chat_id, baby_key)
+        with self._conn:
+            if existing is None:
+                cols = ["chat_id", "baby_key", "step", *pending.keys(), "updated_at"]
+                placeholders = ",".join("?" for _ in cols)
+                # cols come from whitelist literals; values are bound.
+                self._conn.execute(
+                    f"INSERT INTO onboarding_state ({','.join(cols)}) "  # noqa: S608  # nosec B608
+                    f"VALUES ({placeholders})",
+                    [chat_id, baby_key, step, *pending.values(), now_iso],
+                )
+            else:
+                set_clauses = ["step = ?"]
+                values: list[Any] = [step]
+                for col, value in pending.items():
+                    set_clauses.append(f"{col} = ?")
+                    values.append(value)
+                set_clauses.append("updated_at = ?")
+                values.append(now_iso)
+                values.extend([chat_id, baby_key])
+                self._conn.execute(
+                    "UPDATE onboarding_state SET "  # noqa: S608  # nosec B608
+                    + ", ".join(set_clauses)
+                    + " WHERE chat_id = ? AND baby_key = ?",
+                    values,
+                )
+
+    def clear_onboarding_state(self, chat_id: int, baby_key: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM onboarding_state WHERE chat_id = ? AND baby_key = ?",
+                (chat_id, baby_key),
+            )
+
+    # --- proactive state --------------------------------------------------
+
+    def get_proactive_sent_at(self, chat_id: int, slot: str) -> datetime | None:
+        row = self._conn.execute(
+            "SELECT sent_at FROM proactive_state WHERE chat_id = ? AND slot = ?",
+            (chat_id, slot),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return datetime.fromisoformat(row["sent_at"])
+        except ValueError:
+            return None
+
+    def mark_proactive_sent(self, chat_id: int, slot: str, when: datetime) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO proactive_state (chat_id, slot, sent_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(chat_id, slot) DO UPDATE SET sent_at = excluded.sent_at",
+                (chat_id, slot, when.isoformat()),
+            )
+
+    def get_last_chat_activity(self, chat_id: int) -> datetime | None:
+        """Most recent activity timestamp seen for ``chat_id``.
+
+        Combines ``working_memory.ts`` (any caregiver message routed through
+        the pipeline) and ``events.ts`` (logged events). The proactive
+        scheduler uses this to decide whether silence has lasted long
+        enough to fire a slot.
+        """
+        row = self._conn.execute(
+            "SELECT MAX(ts) AS ts FROM working_memory WHERE chat_id = ?",
+            (chat_id,),
+        ).fetchone()
+        latest: datetime | None = None
+        if row is not None and row["ts"]:
+            try:
+                latest = datetime.fromisoformat(row["ts"])
+            except ValueError:
+                latest = None
+        # `events` are baby-scoped; we keep the chat-level activity check
+        # to working_memory which is keyed by chat_id directly.
+        return latest
+
     # --- internals --------------------------------------------------------
 
     def _fetch_event(self, event_id: int) -> StoredEvent:
@@ -396,6 +586,8 @@ def _row_to_profile(row: sqlite3.Row) -> BabyProfile:
         except ValueError:
             return None
 
+    keys = row.keys()
+    setup_at = _parse_dt(row["setup_complete_at"]) if "setup_complete_at" in keys else None
     return BabyProfile(
         id=row["id"],
         baby_key=row["baby_key"],
@@ -407,6 +599,7 @@ def _row_to_profile(row: sqlite3.Row) -> BabyProfile:
         weight_g=row["weight_g"],
         height_cm=row["height_cm"],
         optional_fields_offered_at=_parse_dt(row["optional_fields_offered_at"]),
+        setup_complete_at=setup_at,
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
     )

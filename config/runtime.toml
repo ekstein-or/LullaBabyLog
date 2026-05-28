@@ -4,10 +4,11 @@
 # not affect the bot's voice. Editing these does not require restarting
 # any external service — only the bot process itself.
 
-# Hard cap on the natural-language reply (one Telegram line). ~50–70 tokens
-# fits well under a mobile-screen line and defends against off-script
-# paragraphs.
-reply_max_tokens = 80
+# Soft cap on the natural-language reply. ~250 tokens covers two short
+# sentences in Hebrew (which is ~20% denser than English at full
+# length) without truncating. The operator explicitly traded extra
+# tokens for warmth — see §1 of the requirements doc.
+reply_max_tokens = 250
 
 # Maximum number of tool-call rounds per user message before the pipeline
 # gives up and replies with the configured error string.
@@ -27,3 +28,33 @@ future_ts_slack_seconds = 300
 
 # Sub-directory under VAULT_PATH where daily notes live.
 baby_log_subdir = "Baby Log"
+
+# ---- Proactive check-ins -------------------------------------------------
+#
+# Two daily slots that nudge the caregivers with a warm one-liner when
+# the group has been silent. See agent/scheduler.py.
+
+[proactive]
+enabled = true
+
+# Only fire a slot if no caregiver message has touched the chat for at
+# least this many hours.
+silence_hours = 12
+
+# Don't repeat the same slot within this many hours (defends against a
+# restart sending a duplicate just after the slot fires).
+dedup_hours = 18
+
+[[proactive.slots]]
+name = "morning"
+hour = 8
+minute = 0
+copy_en = "Morning — how was the night? ☕"
+copy_he = "בוקר טוב — איך עבר הלילה? ☕"
+
+[[proactive.slots]]
+name = "evening"
+hour = 20
+minute = 0
+copy_en = "Evening — how was the day? 🌇"
+copy_he = "ערב טוב — איך עבר היום? 🌇"

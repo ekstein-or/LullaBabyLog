@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: SecretStr | None = None
     ANTHROPIC_MODEL: str = "claude-haiku-4-5-20251001"
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
-    OLLAMA_MODEL: str = "qwen2.5"
+    OLLAMA_MODEL: str = "gemma4:e4b"
 
     TELEGRAM_BOT_TOKEN: SecretStr
     # Optional during bootstrap: if unset, the bot runs in discovery mode and
@@ -166,7 +166,7 @@ def load_settings() -> Settings:
 
 CONFIG_DIR_ENV = "LULLABOT_CONFIG_DIR"
 _DEFAULT_CONFIG_DIR = Path("config")
-_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"1.0"})
+_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"2.0"})
 
 
 class ConfirmationTemplates(BaseModel):
@@ -195,18 +195,97 @@ class ProfileConfirmationTemplates(BaseModel):
     generic: str
 
 
+class VoiceExample(BaseModel):
+    """A single few-shot exchange shown to the model verbatim."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    lang: Literal["en", "he"]
+    context: str
+    user: str
+    assistant: str = ""
+
+
+class EmojiPolicy(BaseModel):
+    """The curated emoji whitelist. Anything outside these lists is banned."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: list[str]
+    category: list[str]
+    context: list[str]
+    banned: list[str]
+    event: dict[str, str]
+
+
+class SetupCopy(BaseModel):
+    """Per-language copy for the multi-turn /setup flow."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    intro: str
+    gender: str
+    dob: str
+    weight: str
+    height: str
+    twins: str
+    twin_intro: str
+    done: str
+    done_with_name: str
+    cancelled: str
+    already_complete: str
+    unrecognized: str
+
+
+class ProfileViewCopy(BaseModel):
+    """Per-language copy for /profile output."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    empty: str
+    header: str
+    unknown: str
+    edit_hint: str
+    label_name: str
+    label_gender: str
+    label_dob: str
+    label_weight: str
+    label_height: str
+
+
+class SetupCopyByLang(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    en: SetupCopy
+    he: SetupCopy
+
+
+class ProfileViewByLang(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    en: ProfileViewCopy
+    he: ProfileViewCopy
+
+
 class VoiceConfig(BaseModel):
-    """Tonality, prompt template, confirmation seeds, and category emojis."""
+    """Persona, never-do rules, few-shot exchanges, and confirmation seeds."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     version: str
     turn_reminder: str
     error_reply: str
-    emoji: dict[str, str]
+    prompt_cache: bool = True
+    persona: str
+    never_do: list[str]
+    time_calibration: str
+    emoji: EmojiPolicy
+    examples: list[VoiceExample]
+    system_template: str
     confirmation_templates: ConfirmationTemplates
     profile_confirmation_templates: ProfileConfirmationTemplates
-    system_template: str
+    setup: SetupCopyByLang
+    profile_view: ProfileViewByLang
 
     @field_validator("version")
     @classmethod
@@ -216,6 +295,55 @@ class VoiceConfig(BaseModel):
                 f"voice.toml version {value!r} unsupported; "
                 f"expected one of {sorted(_SUPPORTED_VOICE_VERSIONS)}."
             )
+        return value
+
+    @field_validator("never_do")
+    @classmethod
+    def _never_do_size(cls, value: list[str]) -> list[str]:
+        if not 1 <= len(value) <= 5:
+            raise ValueError("never_do must list between 1 and 5 items.")
+        return value
+
+    @field_validator("examples")
+    @classmethod
+    def _examples_per_language(cls, value: list[VoiceExample]) -> list[VoiceExample]:
+        en = sum(1 for ex in value if ex.lang == "en")
+        he = sum(1 for ex in value if ex.lang == "he")
+        if en < 10 or he < 10:
+            raise ValueError(
+                f"examples must include ≥10 EN and ≥10 HE; got en={en} he={he}."
+            )
+        return value
+
+
+class ProactiveSlot(BaseModel):
+    """One daily proactive slot — schedule + bilingual copy."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=32)
+    hour: int = Field(ge=0, le=23)
+    minute: int = Field(ge=0, le=59)
+    copy_en: str = Field(min_length=1)
+    copy_he: str = Field(min_length=1)
+
+
+class ProactiveConfig(BaseModel):
+    """Proactive check-in scheduler settings."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    silence_hours: float = Field(ge=0, le=72)
+    dedup_hours: float = Field(ge=0, le=48)
+    slots: list[ProactiveSlot] = Field(default_factory=list)
+
+    @field_validator("slots")
+    @classmethod
+    def _unique_slot_names(cls, value: list[ProactiveSlot]) -> list[ProactiveSlot]:
+        names = [s.name for s in value]
+        if len(names) != len(set(names)):
+            raise ValueError("proactive.slots names must be unique.")
         return value
 
 
@@ -230,6 +358,9 @@ class RuntimeConfig(BaseModel):
     dedupe_window_seconds: int = Field(ge=0, le=86_400)
     future_ts_slack_seconds: int = Field(ge=0, le=86_400)
     baby_log_subdir: str = Field(min_length=1)
+    proactive: ProactiveConfig = Field(
+        default_factory=lambda: ProactiveConfig(silence_hours=12, dedup_hours=18)
+    )
 
 
 class ValidationConfig(BaseModel):

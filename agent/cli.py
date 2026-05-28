@@ -137,7 +137,7 @@ async def _run(args: argparse.Namespace) -> int:
     obsidian = ObsidianWriter(
         settings.VAULT_PATH,
         tz,
-        emoji=dict(voice.emoji),
+        emoji=dict(voice.emoji.event),
         baby_log_subdir=runtime.baby_log_subdir,
     )
     llm = _build_llm(args, settings, clock, tz)
@@ -176,7 +176,7 @@ def _build_cli_settings_or_minimal(args: argparse.Namespace) -> Settings:
             ANTHROPIC_API_KEY=None,
             ANTHROPIC_MODEL="claude-haiku-4-5-20251001",
             OLLAMA_BASE_URL="http://localhost:11434/v1",
-            OLLAMA_MODEL="qwen2.5",
+            OLLAMA_MODEL="gemma4:e4b",
             TELEGRAM_BOT_TOKEN=SecretStr("cli-placeholder"),
             TELEGRAM_GROUP_ID=-1,
             SENDER_MAP={str(args.user_id): "Dad"},

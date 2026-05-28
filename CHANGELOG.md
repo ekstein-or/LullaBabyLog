@@ -8,6 +8,16 @@ While we are pre-1.0, breaking changes bump the minor version.
 
 ## [Unreleased]
 
+### Fixed
+- Bot no longer replies with the literal two characters `""` to
+  chatter. The system prompt previously instructed Claude to "reply
+  with the EMPTY string", which the model rendered as text. Reworded
+  the silence rule to "produce NO output. Zero characters." and
+  promoted the greeting/capability carve-outs to their own
+  "ALWAYS reply per <discoverability>" rule so the discoverability
+  branch isn't read as a trailing exception. `voice.toml` version
+  bumped to `1.1`.
+
 ### Changed
 - Documentation consolidation: merged `DEVELOPMENT.md` into
   `CONTRIBUTING.md`, dropped `PRD.md`, slimmed `CLAUDE.md` to the

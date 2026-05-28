@@ -61,7 +61,7 @@ Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loa
 - Python 3.13+ (pinned via `.python-version`; `uv` will auto-provision it if missing)
 - [`uv`](https://docs.astral.sh/uv/) for dependency management (recommended). Falls back to `pip` + `venv` if you prefer.
 - A Telegram account
-- Either an Anthropic API key, or a local Ollama instance with a model that supports OpenAI-shape tool calling (e.g. `qwen2.5`)
+- Either an Anthropic API key, or a local Ollama instance (≥ 0.22.1) with a model that supports OpenAI-shape tool calling (e.g. `gemma4:e4b`)
 
 ### 1. Install
 

@@ -21,9 +21,10 @@ from zoneinfo import ZoneInfo
 from agent.clock import Clock
 from agent.config import RuntimeConfig, Settings, VoiceConfig, load_runtime, load_voice
 from agent.db import Database
+from agent.lang import looks_hebrew
 from agent.llm import LLMError, LLMProvider, LLMResponse, ToolCall
 from agent.obsidian import ObsidianWriter
-from agent.prompts import PromptContext, build_system_prompt
+from agent.prompts import PromptContext, ReplyLanguage, build_system_prompt
 from agent.tools import TOOL_SCHEMAS, ToolContext, ToolResult, dispatch_tool
 
 logger = logging.getLogger(__name__)
@@ -64,11 +65,13 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
     logged_by = deps.settings.SENDER_MAP.get(str(user_id), "Caregiver")
     now_local = deps.clock.now().astimezone(deps.tz)
     profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
+    reply_language: ReplyLanguage = "he" if looks_hebrew(text) else "en"
     prompt_ctx = PromptContext(
         now_local=now_local,
         tz=deps.settings.TZ,
         sender_name=logged_by,
         baby=deps.settings.BABY_NAME,
+        reply_language=reply_language,
         first_event_today=_is_first_event_today(deps, now_local),
         consented_name=profile.consented_name if profile.name_known else None,
         name_offer_outstanding=profile.name_offer_outstanding,

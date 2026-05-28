@@ -1,10 +1,11 @@
 """Telegram messaging layer (python-telegram-bot v22).
 
-This module is intentionally thin: it filters updates, runs the pipeline,
-and either replies or stays silent. Authorization is the hard boundary
-(DEVELOPMENT §4.2): updates whose chat or sender are not in the configured
-allow-list are dropped silently and logged at debug level (without message
-content).
+This module is intentionally thin: it filters updates, runs the
+pipeline (or the persisted /setup state machine), and either replies
+or stays silent. Authorization is the hard boundary (DEVELOPMENT
+§4.2): updates whose chat or sender are not in the configured
+allow-list are dropped silently and logged at debug level (without
+message content).
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from telegram.ext import (
     filters,
 )
 
+from agent.lang import looks_hebrew
+from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
 from agent.pipeline import PipelineDeps, handle_message
 
 logger = logging.getLogger(__name__)
@@ -46,9 +49,6 @@ def authorize(
     if chat_id is None or user_id is None:
         return AuthDecision(False, "missing identifiers")
     if allowed_chat_id is None:
-        # Bootstrap / discovery mode: no group is configured yet, so every
-        # message is unauthorized but worth surfacing so the operator can
-        # fill in TELEGRAM_GROUP_ID + SENDER_MAP from the bot's logs.
         return AuthDecision(False, "discovery: no TELEGRAM_GROUP_ID configured")
     if chat_id != allowed_chat_id:
         return AuthDecision(False, "unauthorized chat")
@@ -74,31 +74,16 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         sender_map=deps.settings.SENDER_MAP,
     )
     if not decision.accepted:
-        # In discovery mode (no group configured) surface the ids at INFO so
-        # the operator can copy them into .env. In normal operation rejections
-        # are noisy and not actionable, so log them at DEBUG instead.
-        if deps.settings.TELEGRAM_GROUP_ID is None:
-            logger.info(
-                "discovery: saw chat_id=%s user_id=%s (name=%s). "
-                "Copy the negative chat_id into TELEGRAM_GROUP_ID and the user_id "
-                "into SENDER_MAP, then restart.",
-                chat.id,
-                user.id,
-                getattr(user, "first_name", "?"),
-            )
-        else:
-            logger.debug(
-                "rejecting update: %s chat_id=%s user_id=%s",
-                decision.reason,
-                chat.id,
-                user.id,
-            )
+        _log_unauthorized(deps, chat, user, decision)
         return
 
     try:
         await ctx.bot.send_chat_action(chat.id, ChatAction.TYPING)
     except TelegramError:
         logger.debug("send_chat_action failed; continuing")
+
+    if await _maybe_handle_onboarding(deps, message, chat.id):
+        return
 
     try:
         reply = await handle_message(chat_id=chat.id, user_id=user.id, text=message.text, deps=deps)
@@ -113,6 +98,53 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             logger.exception("failed to send reply")
 
 
+def _log_unauthorized(
+    deps: PipelineDeps, chat: Any, user: Any, decision: AuthDecision
+) -> None:
+    if deps.settings.TELEGRAM_GROUP_ID is None:
+        logger.info(
+            "discovery: saw chat_id=%s user_id=%s (name=%s). "
+            "Copy the negative chat_id into TELEGRAM_GROUP_ID and the user_id "
+            "into SENDER_MAP, then restart.",
+            chat.id,
+            user.id,
+            getattr(user, "first_name", "?"),
+        )
+        return
+    logger.debug(
+        "rejecting update: %s chat_id=%s user_id=%s",
+        decision.reason,
+        chat.id,
+        user.id,
+    )
+
+
+async def _maybe_handle_onboarding(
+    deps: PipelineDeps, message: Any, chat_id: int
+) -> bool:
+    """Returns True if an /setup step handled the message (caller should skip the pipeline)."""
+    if not has_active_setup(deps.db, chat_id):
+        return False
+    try:
+        step = handle_step(
+            deps.db,
+            deps.clock,
+            deps.voice,
+            chat_id=chat_id,
+            text=message.text,
+        )
+    except Exception:
+        logger.exception("/setup step crashed unexpectedly")
+        return False
+    if step is None:
+        return False
+    try:
+        await message.reply_text(step.reply)
+    except TelegramError:
+        logger.exception("failed to send /setup reply")
+    return True
+
+
 HELP_TEXT_EN = (
     "I log feeds, diapers, sleep, weight.\n"
     "Examples:\n"
@@ -124,7 +156,8 @@ HELP_TEXT_EN = (
     "  • 'how much today?'\n"
     "  • 'when was the last feed?'\n"
     "  • 'time since last feed?'\n"
-    "Corrections: 'actually that was 100'."
+    "Corrections: 'actually that was 100'.\n"
+    "Profile: /setup to onboard the baby, /profile to view or change."
 )
 HELP_TEXT_HE = (
     "אני מתעד האכלות, חיתולים, שינה, משקל.\n"
@@ -137,12 +170,17 @@ HELP_TEXT_HE = (
     "  • 'כמה היום?'\n"
     "  • 'מתי הייתה ההאכלה האחרונה?'\n"
     "  • 'כמה זמן מאז ההאכלה האחרונה?'\n"
-    "תיקונים: 'בעצם זה היה 100'."
+    "תיקונים: 'בעצם זה היה 100'.\n"
+    "פרופיל: /setup לאתחול, /profile לצפייה או שינוי."
 )
 START_TEXT_EN = (
-    "Hi — tell me a feed, diaper, sleep or weight and I'll log it. Send /help for the full list."
+    "Hi — tell me a feed, diaper, sleep or weight and I'll log it. "
+    "Send /setup to onboard the baby or /help for the full list."
 )
-START_TEXT_HE = "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. שלחו /help לרשימה המלאה."
+START_TEXT_HE = (
+    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. "
+    "/setup כדי להתחיל או /help לרשימה המלאה."
+)
 
 
 async def on_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -153,6 +191,106 @@ async def on_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def on_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Authorized greeting + pointer to /help. Deterministic; no LLM call."""
     await _reply_authorized_static(update, ctx, en=START_TEXT_EN, he=START_TEXT_HE)
+
+
+async def on_setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Begin the multi-turn baby-profile onboarding flow."""
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        return
+    hebrew = looks_hebrew(message.text or "")
+    try:
+        result = start_setup(deps.db, deps.clock, deps.voice, chat_id=chat.id, hebrew=hebrew)
+    except Exception:
+        logger.exception("/setup failed to start")
+        return
+    try:
+        await message.reply_text(result.reply)
+    except TelegramError:
+        logger.exception("/setup reply failed")
+
+
+async def on_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Render the current baby profile(s)."""
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        return
+    hebrew = looks_hebrew(message.text or "")
+    try:
+        text = view_profile(deps.db, deps.voice, hebrew=hebrew)
+    except Exception:
+        logger.exception("/profile render failed")
+        return
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("/profile reply failed")
+
+
+async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Abort any in-flight /setup flow for this chat."""
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        return
+    if has_active_setup(deps.db, chat.id):
+        try:
+            handle_step(
+                deps.db,
+                deps.clock,
+                deps.voice,
+                chat_id=chat.id,
+                text="/cancel",
+            )
+        except Exception:
+            logger.exception("/cancel cleanup failed")
+        copy = (
+            deps.voice.setup.he
+            if looks_hebrew(message.text or "")
+            else deps.voice.setup.en
+        )
+        try:
+            await message.reply_text(copy.cancelled)
+        except TelegramError:
+            logger.exception("/cancel reply failed")
 
 
 async def _reply_authorized_static(
@@ -178,15 +316,11 @@ async def _reply_authorized_static(
     )
     if not decision.accepted:
         return
-    text = he if _looks_hebrew(message.text or "") else en
+    text = he if looks_hebrew(message.text or "") else en
     try:
         await message.reply_text(text)
     except TelegramError:
         logger.exception("static reply failed")
-
-
-def _looks_hebrew(text: str) -> bool:
-    return any("֐" <= ch <= "׿" for ch in text)
 
 
 async def on_whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -215,6 +349,9 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app.add_handler(CommandHandler("whoami", on_whoami))
     app.add_handler(CommandHandler("help", on_help))
     app.add_handler(CommandHandler("start", on_start))
+    app.add_handler(CommandHandler("setup", on_setup))
+    app.add_handler(CommandHandler("profile", on_profile))
+    app.add_handler(CommandHandler("cancel", on_cancel))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
     return app
 
@@ -235,7 +372,10 @@ __all__ = [
     "AuthDecision",
     "authorize",
     "build_application",
+    "on_cancel",
     "on_help",
+    "on_profile",
+    "on_setup",
     "on_start",
     "on_text_message",
     "on_whoami",

@@ -27,7 +27,7 @@ _BodyFormatter = Callable[[StoredEvent], str]
 # concise.
 _RUNTIME = load_runtime()
 _VOICE = load_voice()
-DEFAULT_EMOJI: dict[str, str] = dict(_VOICE.emoji)
+DEFAULT_EMOJI: dict[str, str] = dict(_VOICE.emoji.event)
 DEFAULT_BABY_LOG_SUBDIR: str = _RUNTIME.baby_log_subdir
 
 _HHMM_RE = re.compile(r"^- (\d{2}):(\d{2}) ")

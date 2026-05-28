@@ -273,7 +273,7 @@ def _settings(tmp_path: Path) -> Settings:
         ANTHROPIC_API_KEY=None,
         ANTHROPIC_MODEL="claude-haiku-4-5-20251001",
         OLLAMA_BASE_URL="http://localhost:11434/v1",
-        OLLAMA_MODEL="qwen2.5",
+        OLLAMA_MODEL="gemma4:e4b",
         TELEGRAM_BOT_TOKEN=SecretStr("placeholder"),
         TELEGRAM_GROUP_ID=-100,
         SENDER_MAP={"22222222": "Dad"},
@@ -303,13 +303,21 @@ def deps(tmp_path: Path) -> PipelineDeps:
     )
 
 
+def _tail(system: object) -> str:
+    if isinstance(system, str):
+        return system
+    if isinstance(system, tuple) and len(system) == 2:
+        second = system[1]
+        assert isinstance(second, str)
+        return second
+    raise AssertionError(f"unexpected system shape: {type(system)!r}")
+
+
 async def test_prompt_carries_profile_state_when_unknown(deps: PipelineDeps) -> None:
     await handle_message(chat_id=42, user_id=22222222, text="anything", deps=deps)
     assert isinstance(deps.llm, RecordingProvider)
-    system = deps.llm.calls[0]["system"]
-    assert "Consented display name: not set" in system
-    assert "Name offer outstanding: yes" in system
-    assert "Optional fields already offered: no" in system
+    tail = _tail(deps.llm.calls[0]["system"])
+    assert "Display name: not set" in tail
 
 
 async def test_prompt_carries_profile_state_after_consent(deps: PipelineDeps) -> None:
@@ -319,9 +327,8 @@ async def test_prompt_carries_profile_state_after_consent(deps: PipelineDeps) ->
     )
     await handle_message(chat_id=42, user_id=22222222, text="anything", deps=deps)
     assert isinstance(deps.llm, RecordingProvider)
-    system = deps.llm.calls[0]["system"]
-    assert "Consented display name: Avi" in system
-    assert "Name offer outstanding: no" in system
+    tail = _tail(deps.llm.calls[0]["system"])
+    assert "Display name: Avi" in tail
 
 
 async def test_prompt_carries_profile_state_after_decline(deps: PipelineDeps) -> None:
@@ -331,9 +338,8 @@ async def test_prompt_carries_profile_state_after_decline(deps: PipelineDeps) ->
     )
     await handle_message(chat_id=42, user_id=22222222, text="anything", deps=deps)
     assert isinstance(deps.llm, RecordingProvider)
-    system = deps.llm.calls[0]["system"]
-    assert "Consented display name: not set" in system
-    assert "Name offer outstanding: no" in system
+    tail = _tail(deps.llm.calls[0]["system"])
+    assert "Display name: not set" in tail
 
 
 async def test_pipeline_does_not_break_when_profile_does_not_exist(

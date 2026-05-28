@@ -220,6 +220,7 @@ class BabyProfile(BaseModel):
     weight_g: float | None = None
     height_cm: float | None = None
     optional_fields_offered_at: datetime | None = None
+    setup_complete_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 

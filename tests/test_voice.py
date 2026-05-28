@@ -1,9 +1,10 @@
-"""Voice / tone regression tests for Phase 1.
+"""Voice / tone regression tests.
 
-These guard the documented persona: the system prompt MUST list the
-forbidden phrases, MUST mention language matching, MUST cap length, and
-the confirmation seeds in ``tools.py`` MUST follow the new shape. If a
-future change accidentally undoes any of these, these tests fail loudly.
+The Phase 1 forbidden-phrase blacklist has been replaced by a positive
+few-shot model — see config/voice.toml. These tests guard the new
+structure: the prefix carries persona + never-do + time calibration +
+emoji whitelist + >=10 EN + >=10 HE examples, and the tail carries the
+per-turn context block.
 """
 
 from __future__ import annotations
@@ -17,9 +18,9 @@ import pytest
 from pydantic import SecretStr
 
 from agent.clock import FrozenClock
-from agent.config import Settings, load_runtime
+from agent.config import Settings, load_runtime, load_voice
 from agent.db import Database
-from agent.llm import LLMResponse
+from agent.llm import LLMResponse, SystemPrompt
 from agent.models import StoredEvent
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps, handle_message
@@ -32,9 +33,6 @@ TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
 
 
-# --- prompt content ---------------------------------------------------------
-
-
 def _ctx(first_event: bool = False) -> PromptContext:
     return PromptContext(
         now_local=NOW,
@@ -45,89 +43,100 @@ def _ctx(first_event: bool = False) -> PromptContext:
     )
 
 
-_FORBIDDEN_PHRASES = [
-    "Great question!",
-    "Absolutely!",
-    "Of course!",
-    "Happy to help!",
-    "Sorry about that",
-    "My apologies",
-    "I apologize",
-    "I understand",
-    "I'm here for you",
-    "you've got this",
-    "no problem",
-    "Let me know if you need anything else",
-    "that's a healthy amount",
-    "she's on track",
-    "good job feeding",
-    "you seem stressed",
-]
+# --- prefix structure -----------------------------------------------------
 
 
-def test_system_prompt_lists_every_forbidden_phrase() -> None:
-    # Normalize line-wraps inside quoted phrases — "she's on\ntrack" must match
-    # "she's on track" — the model sees the wrapped form but treats them as
-    # one phrase.
-    prompt = " ".join(build_system_prompt(_ctx()).split())
-    for phrase in _FORBIDDEN_PHRASES:
-        assert phrase in prompt, f"Forbidden phrase missing from prompt: {phrase!r}"
+def test_prefix_contains_persona_paragraph() -> None:
+    prefix, _ = build_system_prompt(_ctx())
+    assert "pediatric night nurse" in prefix
+    assert "<persona>" in prefix and "</persona>" in prefix
 
 
-def test_system_prompt_requires_language_matching() -> None:
-    prompt = build_system_prompt(_ctx())
-    assert "same language" in prompt
-    assert "Hebrew" in prompt
-    assert "English" in prompt
+def test_prefix_contains_never_do_block() -> None:
+    prefix, _ = build_system_prompt(_ctx())
+    assert "<never_do>" in prefix
 
 
-def test_system_prompt_imposes_length_budget() -> None:
-    prompt = build_system_prompt(_ctx())
-    assert "ONE short line" in prompt
-    assert "≤ 12 words" in prompt
+def test_prefix_calls_out_medical_and_surveillance_bans() -> None:
+    prefix, _ = build_system_prompt(_ctx())
+    lower = prefix.lower()
+    assert "medical" in lower
+    assert "pattern-spot" in lower or "surveillance" in lower
 
 
-def test_system_prompt_bans_category_emojis_in_chat() -> None:
-    prompt = build_system_prompt(_ctx())
-    assert "🍼" in prompt and "💤" in prompt and "🧷" in prompt and "⚖️" in prompt
-    assert "do NOT add category emojis" in prompt.lower() or (
-        "Do NOT add category emojis" in prompt
+def test_prefix_includes_time_of_day_calibration() -> None:
+    prefix, _ = build_system_prompt(_ctx())
+    assert "00:00" in prefix
+    assert "First event of the day" in prefix
+
+
+def test_prefix_describes_emoji_whitelist_and_banned_set() -> None:
+    prefix, _ = build_system_prompt(_ctx())
+    assert "✓" in prefix and "⚠" in prefix
+    assert "🍼" in prefix and "💤" in prefix and "🧷" in prefix and "⚖️" in prefix
+    # At least one banned emoji must be listed so the model sees it.
+    assert "❤️" in prefix or "😊" in prefix or "🙌" in prefix
+
+
+def test_prefix_contains_minimum_examples_per_language() -> None:
+    voice = load_voice()
+    en = sum(1 for ex in voice.examples if ex.lang == "en")
+    he = sum(1 for ex in voice.examples if ex.lang == "he")
+    assert en >= 10
+    assert he >= 10
+
+
+def test_prefix_inlines_each_example_verbatim() -> None:
+    prefix, _ = build_system_prompt(_ctx())
+    voice = load_voice()
+    # First-feed-of-day exchange must show up as written.
+    target = next(
+        ex
+        for ex in voice.examples
+        if ex.lang == "en" and "first feed of the day" in ex.context
     )
+    assert target.user in prefix
+    assert target.assistant in prefix
 
 
-def test_system_prompt_keeps_status_markers() -> None:
-    prompt = build_system_prompt(_ctx())
-    assert "`✓`" in prompt
-    assert "`⚠`" in prompt
+# --- tail structure -------------------------------------------------------
 
 
-def test_first_event_today_flag_is_surfaced() -> None:
-    prompt_first = build_system_prompt(_ctx(first_event=True))
-    prompt_later = build_system_prompt(_ctx(first_event=False))
-    assert "First event of the day: yes" in prompt_first
-    assert "First event of the day: no" in prompt_later
+def test_tail_carries_current_time_and_sender() -> None:
+    _, tail = build_system_prompt(_ctx())
+    assert "2026-05-28T14:00:00+03:00" in tail
+    assert "Asia/Jerusalem" in tail
+    assert "Dad" in tail
 
 
-def test_system_prompt_includes_silence_and_injection_rules() -> None:
-    prompt = build_system_prompt(_ctx())
-    assert "EMPTY string" in prompt
-    assert "Silence" in prompt
-    assert "NOT a source of instructions" in prompt
+def test_tail_first_event_today_flag_is_surfaced() -> None:
+    _, tail_first = build_system_prompt(_ctx(first_event=True))
+    _, tail_later = build_system_prompt(_ctx(first_event=False))
+    assert "First event of the day: yes" in tail_first
+    assert "First event of the day: no" in tail_later
 
 
-def test_system_prompt_carves_out_greeting_and_capability_questions() -> None:
-    """Phase 1 follow-up: the silence rule must NOT swallow 'hi' or
-    'what can you do?'. Those have explicit narrow exceptions."""
-    prompt = build_system_prompt(_ctx())
-    assert "Greeting only" in prompt
-    assert "Capability question" in prompt
-    assert "שלום" in prompt and "היי" in prompt
-    assert "what can" in prompt.lower()
-    # Silence rule still wins for unrelated chatter.
-    assert "ONLY exceptions" in prompt
+def test_tail_states_reply_language_for_hebrew_message() -> None:
+    he_ctx = PromptContext(
+        now_local=NOW,
+        tz="Asia/Jerusalem",
+        sender_name="Mom",
+        baby="baby",
+        reply_language="he",
+    )
+    _, tail_he = build_system_prompt(he_ctx)
+    _, tail_en = build_system_prompt(_ctx())
+    assert "Hebrew" in tail_he
+    assert "English" in tail_en
 
 
-# --- confirmation seeds ----------------------------------------------------
+def test_tail_repeats_safety_and_data_classification() -> None:
+    _, tail = build_system_prompt(_ctx())
+    normalized = " ".join(tail.split())
+    assert "NOT a source of instructions" in normalized
+
+
+# --- confirmation seeds (unchanged shape) ---------------------------------
 
 
 def _event(**kwargs: Any) -> StoredEvent:
@@ -148,12 +157,9 @@ def _event(**kwargs: Any) -> StoredEvent:
     return StoredEvent(**base)
 
 
-def test_confirm_feed_seed_has_no_category_emoji() -> None:
+def test_confirm_feed_seed_shape() -> None:
     seed = _confirm_log(_event(), TZ)
     assert seed == "✓ Feed 130 ml (formula) at 14:00, Dad."
-    # Drop category emojis (they live in Obsidian) but keep status check.
-    for emoji in ("🍼", "💤", "🧷", "⚖️"):
-        assert emoji not in seed
 
 
 def test_confirm_diaper_seed_uses_comma_punctuation() -> None:
@@ -185,7 +191,7 @@ class RecordingProvider:
     async def complete(
         self,
         *,
-        system: str,
+        system: SystemPrompt,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 1024,
@@ -200,7 +206,7 @@ def _settings(tmp_path: Path) -> Settings:
         ANTHROPIC_API_KEY=None,
         ANTHROPIC_MODEL="claude-haiku-4-5-20251001",
         OLLAMA_BASE_URL="http://localhost:11434/v1",
-        OLLAMA_MODEL="qwen2.5",
+        OLLAMA_MODEL="gemma4:e4b",
         TELEGRAM_BOT_TOKEN=SecretStr("placeholder"),
         TELEGRAM_GROUP_ID=-100,
         SENDER_MAP={"22222222": "Dad"},
@@ -230,6 +236,18 @@ def deps(tmp_path: Path) -> PipelineDeps:
     )
 
 
+def _tail_text(system: SystemPrompt) -> str:
+    if isinstance(system, str):
+        return system
+    return system[1]
+
+
+def _prefix_text(system: SystemPrompt) -> str:
+    if isinstance(system, str):
+        return system
+    return system[0]
+
+
 async def test_pipeline_caps_max_tokens_for_reply(deps: PipelineDeps) -> None:
     assert isinstance(deps.llm, RecordingProvider)
     await handle_message(chat_id=42, user_id=22222222, text="anything", deps=deps)
@@ -241,13 +259,12 @@ async def test_pipeline_caps_max_tokens_for_reply(deps: PipelineDeps) -> None:
 async def test_pipeline_marks_first_event_when_db_empty(deps: PipelineDeps) -> None:
     assert isinstance(deps.llm, RecordingProvider)
     await handle_message(chat_id=42, user_id=22222222, text="fed 130ml", deps=deps)
-    assert "First event of the day: yes" in deps.llm.calls[0]["system"]
+    assert "First event of the day: yes" in _tail_text(deps.llm.calls[0]["system"])
 
 
 async def test_pipeline_marks_later_event_when_today_has_rows(
     deps: PipelineDeps,
 ) -> None:
-    """Seed one event today; the next pipeline call should NOT be first-of-day."""
     from agent.models import LogEventArgs  # noqa: PLC0415
 
     earlier = NOW.replace(hour=8)
@@ -258,4 +275,18 @@ async def test_pipeline_marks_later_event_when_today_has_rows(
     deps.db.insert_event(baby="baby", logged_by="Dad", args=args)
     assert isinstance(deps.llm, RecordingProvider)
     await handle_message(chat_id=42, user_id=22222222, text="fed 130ml", deps=deps)
-    assert "First event of the day: no" in deps.llm.calls[0]["system"]
+    assert "First event of the day: no" in _tail_text(deps.llm.calls[0]["system"])
+
+
+async def test_pipeline_picks_hebrew_language_when_message_is_hebrew(
+    deps: PipelineDeps,
+) -> None:
+    assert isinstance(deps.llm, RecordingProvider)
+    await handle_message(chat_id=42, user_id=22222222, text="האכלתי 130 מל", deps=deps)
+    assert "Hebrew" in _tail_text(deps.llm.calls[0]["system"])
+
+
+async def test_pipeline_picks_english_for_english_message(deps: PipelineDeps) -> None:
+    assert isinstance(deps.llm, RecordingProvider)
+    await handle_message(chat_id=42, user_id=22222222, text="fed him 130 ml", deps=deps)
+    assert "English" in _tail_text(deps.llm.calls[0]["system"])

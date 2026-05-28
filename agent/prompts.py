@@ -1,26 +1,34 @@
 """System-prompt builder.
 
-Rebuilt every turn so the model always sees the current local time,
-sender name, and a couple of small context flags. Nothing secret is ever
-embedded — only the time, the sender, the baby tag, and a few booleans
-the model uses to decide whether a soft acknowledgement is appropriate.
+The prompt is split into two pieces. The **prefix** is stable across a
+caregiver's day (persona, never-do list, time-of-day calibration,
+emoji policy, and the few-shot exchange block) and is large (~2-3k
+tokens). The pipeline marks it with ``cache_control`` so Anthropic can
+serve subsequent turns from cache.
 
-The voice spec ('quiet night-shift partner', warm but terse) lives in
-``config/voice.toml`` (rendered via ``str.format()``); downstream layers
-(``tools.py`` confirmation seeds, ``pipeline.py`` max-tokens cap) enforce
-the boundaries the prompt asks for.
+The **tail** is small and changes every turn: current local time,
+sender, latest message language, baby profile snapshot, and the rules /
+safety footer. Rendered via ``str.format()`` against the
+``system_template`` in ``config/voice.toml``.
+
+Nothing secret is ever embedded — only the time, the sender, the baby
+tag, profile read-outs, and a few booleans.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
-from agent.config import VoiceConfig, load_voice
+from agent.config import EmojiPolicy, VoiceConfig, VoiceExample, load_voice
 
 # Loaded once at import time. Tests that point LULLABOT_CONFIG_DIR at a
 # fixture directory before importing agent.prompts pick that voice up.
 _DEFAULT_VOICE: VoiceConfig = load_voice()
+
+
+ReplyLanguage = Literal["en", "he"]
 
 
 @dataclass(frozen=True)
@@ -29,8 +37,11 @@ class PromptContext:
     tz: str
     sender_name: str
     baby: str
+    reply_language: ReplyLanguage = "en"
     first_event_today: bool = False
     consented_name: str | None = None
+    # Kept for backward compatibility with callers that still pass these;
+    # the new prompt no longer drives implicit consent off them.
     name_offer_outstanding: bool = True
     optional_fields_offered: bool = False
     gender: str | None = None
@@ -39,17 +50,77 @@ class PromptContext:
     height_cm: float | None = None
 
 
-def build_system_prompt(ctx: PromptContext, voice: VoiceConfig | None = None) -> str:
+def build_system_prompt(
+    ctx: PromptContext, voice: VoiceConfig | None = None
+) -> tuple[str, str]:
+    """Return ``(cacheable_prefix, dynamic_tail)``.
+
+    The pipeline sends them as two ``system`` blocks; the prefix carries
+    a ``cache_control`` breakpoint when prompt caching is enabled.
+    """
     cfg = voice if voice is not None else _DEFAULT_VOICE
+    prefix = _build_prefix(cfg)
+    tail = _build_tail(ctx, cfg)
+    return prefix, tail
+
+
+def _build_prefix(cfg: VoiceConfig) -> str:
+    parts: list[str] = [
+        "<persona>",
+        cfg.persona.strip(),
+        "</persona>",
+        "",
+        "<never_do>",
+        *(f"- {item}" for item in cfg.never_do),
+        "</never_do>",
+        "",
+        "<time_of_day>",
+        cfg.time_calibration.strip(),
+        "</time_of_day>",
+        "",
+        _emoji_block(cfg.emoji),
+        "",
+        "<examples>",
+        "These are the model of how to reply — verbatim, in the caregiver's",
+        "language. Match the register, length, and emoji usage shown here.",
+        "",
+    ]
+    parts.extend(_format_example(ex) for ex in cfg.examples)
+    parts.append("</examples>")
+    return "\n".join(parts)
+
+
+def _emoji_block(emoji: EmojiPolicy) -> str:
+    return (
+        "<emoji>\n"
+        f"- Status markers (always allowed on confirmations): {' '.join(emoji.status)}\n"
+        f"- Category emojis (use one per event reply): {' '.join(emoji.category)}\n"
+        f"- Warm context emojis (use sparingly, time-of-day appropriate): "
+        f"{' '.join(emoji.context)}\n"
+        f"- Banned (do NOT use): {' '.join(emoji.banned)}\n"
+        "</emoji>"
+    )
+
+
+def _format_example(ex: VoiceExample) -> str:
+    lang_label = "EN" if ex.lang == "en" else "HE"
+    assistant_line = ex.assistant if ex.assistant else "(silence — reply with empty string)"
+    return (
+        f"[{lang_label} — {ex.context}]\n"
+        f"user: {ex.user}\n"
+        f"assistant: {assistant_line}\n"
+    )
+
+
+def _build_tail(ctx: PromptContext, cfg: VoiceConfig) -> str:
     return cfg.system_template.format(
         now_local=ctx.now_local.isoformat(timespec="seconds"),
         tz=ctx.tz,
         sender_name=ctx.sender_name,
         baby=ctx.baby,
+        reply_language="Hebrew" if ctx.reply_language == "he" else "English",
         first_event_today="yes" if ctx.first_event_today else "no",
         consented_name_str=ctx.consented_name or "not set",
-        name_offer_outstanding="yes" if ctx.name_offer_outstanding else "no",
-        optional_fields_offered="yes" if ctx.optional_fields_offered else "no",
         gender_str=ctx.gender or "unknown",
         dob_str=ctx.dob or "unknown",
         weight_str=f"{ctx.weight_g:g} g" if ctx.weight_g else "unknown",
@@ -57,4 +128,4 @@ def build_system_prompt(ctx: PromptContext, voice: VoiceConfig | None = None) ->
     )
 
 
-__all__ = ["PromptContext", "build_system_prompt"]
+__all__ = ["PromptContext", "ReplyLanguage", "build_system_prompt"]

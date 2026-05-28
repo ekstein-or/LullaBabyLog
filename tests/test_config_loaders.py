@@ -1,7 +1,7 @@
 """Loader-level tests for ``agent.config`` file-based configs.
 
 Production tests use the real ``config/*.toml`` (the defaults); this file
-verifies the loaders themselves — point ``LULLABOT_CONFIG_DIR`` at a
+verifies the loaders themselves -- point ``LULLABOT_CONFIG_DIR`` at a
 fixture directory and confirm the right errors are raised on
 missing/malformed/invalid input.
 """
@@ -28,15 +28,61 @@ def _seed(dir_: Path, name: str, content: str) -> None:
     (dir_ / name).write_text(textwrap.dedent(content), encoding="utf-8")
 
 
+def _voice_examples_block() -> str:
+    """Emit the minimum 10 EN + 10 HE examples to satisfy the validator."""
+    parts: list[str] = []
+    for i in range(10):
+        parts.append(
+            "[[examples]]\n"
+            'lang = "en"\n'
+            f'context = "en{i}"\n'
+            f'user = "u{i}"\n'
+            f'assistant = "a{i}"\n'
+        )
+    for i in range(10):
+        parts.append(
+            "[[examples]]\n"
+            'lang = "he"\n'
+            f'context = "he{i}"\n'
+            f'user = "ש{i}"\n'
+            f'assistant = "ב{i}"\n'
+        )
+    return "\n".join(parts)
+
+
+_SYSTEM_TMPL_LINE = (
+    'system_template = "'
+    "{now_local}|{tz}|{sender_name}|{baby}|{reply_language}|"
+    "{first_event_today}|{consented_name_str}|{gender_str}|"
+    "{dob_str}|{weight_str}|{height_str}"
+    '"'
+)
+
 _GOOD_VOICE = """\
-version = "1.0"
-turn_reminder = "x"
+version = "2.0"
 error_reply = "x"
-system_template = "x"
+turn_reminder = "x"
+prompt_cache = true
+persona = "p"
+never_do = ["a", "b", "c"]
+time_calibration = "t"
+""" + _SYSTEM_TMPL_LINE + """
 
 [emoji]
-feed = "🍼"
+status = ["✓"]
+category = ["🍼"]
+context = ["☕"]
+banned = ["❤️"]
 
+[emoji.event]
+feed = "🍼"
+sleep_start = "💤"
+sleep_end = "💤"
+diaper = "🧷"
+weight = "⚖️"
+note = "📝"
+
+""" + _voice_examples_block() + """
 [confirmation_templates]
 feed_with_amount = "x"
 feed_food_only = "x"
@@ -56,6 +102,56 @@ name_declined = "x"
 optional_offered = "x"
 fields_saved = "x"
 generic = "x"
+
+[setup.en]
+intro = "x"
+gender = "x"
+dob = "x"
+weight = "x"
+height = "x"
+twins = "x"
+twin_intro = "x"
+done = "x"
+done_with_name = "x"
+cancelled = "x"
+already_complete = "x"
+unrecognized = "x"
+
+[setup.he]
+intro = "x"
+gender = "x"
+dob = "x"
+weight = "x"
+height = "x"
+twins = "x"
+twin_intro = "x"
+done = "x"
+done_with_name = "x"
+cancelled = "x"
+already_complete = "x"
+unrecognized = "x"
+
+[profile_view.en]
+empty = "x"
+header = "x"
+unknown = "x"
+edit_hint = "x"
+label_name = "x"
+label_gender = "x"
+label_dob = "x"
+label_weight = "x"
+label_height = "x"
+
+[profile_view.he]
+empty = "x"
+header = "x"
+unknown = "x"
+edit_hint = "x"
+label_name = "x"
+label_gender = "x"
+label_dob = "x"
+label_weight = "x"
+label_height = "x"
 """
 
 _GOOD_RUNTIME = """\
@@ -65,6 +161,25 @@ working_memory_char_budget = 16000
 dedupe_window_seconds = 300
 future_ts_slack_seconds = 300
 baby_log_subdir = "Baby Log"
+
+[proactive]
+enabled = true
+silence_hours = 12
+dedup_hours = 18
+
+[[proactive.slots]]
+name = "morning"
+hour = 8
+minute = 0
+copy_en = "Morning"
+copy_he = "בוקר"
+
+[[proactive.slots]]
+name = "evening"
+hour = 20
+minute = 0
+copy_en = "Evening"
+copy_he = "ערב"
 """
 
 _GOOD_VALIDATION = """\
@@ -95,7 +210,7 @@ def test_loaders_return_typed_models(cfg_dir: Path) -> None:
 
 
 def test_load_voice_rejects_unsupported_version(cfg_dir: Path) -> None:
-    _seed(cfg_dir, "voice.toml", _GOOD_VOICE.replace('version = "1.0"', 'version = "9.9"'))
+    _seed(cfg_dir, "voice.toml", _GOOD_VOICE.replace('version = "2.0"', 'version = "9.9"'))
     with pytest.raises(ValueError, match=r"version '9\.9' unsupported"):
         load_voice()
 
@@ -106,7 +221,7 @@ def test_load_voice_rejects_extra_top_level_keys(cfg_dir: Path) -> None:
         load_voice()
 
 
-def test_missing_file_raises_file_not_found(cfg_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_file_raises_file_not_found(cfg_dir: Path) -> None:
     (cfg_dir / "voice.toml").unlink()
     with pytest.raises(FileNotFoundError, match="config file missing"):
         load_voice()

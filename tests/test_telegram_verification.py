@@ -42,7 +42,7 @@ def _settings(tmp_path: Path) -> Settings:
         ANTHROPIC_API_KEY=None,
         ANTHROPIC_MODEL="claude-haiku-4-5-20251001",
         OLLAMA_BASE_URL="http://localhost:11434/v1",
-        OLLAMA_MODEL="qwen2.5",
+        OLLAMA_MODEL="gemma4:e4b",
         TELEGRAM_BOT_TOKEN=SecretStr("verification-placeholder"),
         TELEGRAM_GROUP_ID=GROUP,
         SENDER_MAP={str(DAD): "Dad", str(MOM): "Mom"},

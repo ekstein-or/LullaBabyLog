@@ -21,7 +21,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
-from agent.llm import LLMResponse, ToolCall
+from agent.lang import looks_hebrew as _is_hebrew
+from agent.llm import LLMResponse, SystemPrompt, ToolCall
 
 
 @dataclass
@@ -52,7 +53,7 @@ class StubLLMProvider:
     async def complete(
         self,
         *,
-        system: str,
+        system: SystemPrompt,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 1024,
@@ -291,10 +292,6 @@ def _help_for(text: str) -> str:
     return (
         "I log feeds, diapers, sleep, weight. Ask 'how much today?' or correct with 'actually 100'."
     )
-
-
-def _is_hebrew(text: str) -> bool:
-    return any("֐" <= ch <= "׿" for ch in text)
 
 
 def _latest_user_message(messages: list[dict[str, Any]]) -> str | None:
