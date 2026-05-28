@@ -170,6 +170,18 @@ async def test_run_slot_job_sends_and_marks_state(deps: PipelineDeps) -> None:
     assert deps.db.get_proactive_sent_at(-100, "morning") is not None
 
 
+async def test_run_slot_job_emits_conversation_log(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def send(chat_id: int, text: str) -> None:
+        return None
+
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await run_slot_job(deps, _slot(), send=send)
+    assert "source=proactive:morning" in caplog.text
+    assert "Morning" in caplog.text
+
+
 async def test_run_slot_job_skips_when_recently_fired(deps: PipelineDeps) -> None:
     deps.db.mark_proactive_sent(-100, "morning", NOW - timedelta(hours=2))
     sent: list[tuple[int, str]] = []

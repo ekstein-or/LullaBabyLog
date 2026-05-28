@@ -32,6 +32,42 @@ from agent.pipeline import PipelineDeps, handle_message
 
 logger = logging.getLogger(__name__)
 
+# Dedicated logger so the operator can route conversation lines to a
+# separate handler (file, syslog, etc.) without changing the format of
+# the rest of the agent's logs. The default root handler still picks it
+# up at INFO via :mod:`agent.main` configuration.
+conv_logger = logging.getLogger("agent.conversation")
+
+# Truncate logged message bodies to keep log lines manageable. Hebrew /
+# Unicode is preserved as-is. Operators who want full bodies can edit
+# this constant or attach their own handler at DEBUG level.
+_CONV_TRUNCATE = 500
+
+
+def _truncate(text: str | None) -> str:
+    if text is None:
+        return ""
+    flat = text.replace("\n", "\\n").replace("\r", "\\r")
+    if len(flat) <= _CONV_TRUNCATE:
+        return flat
+    return flat[:_CONV_TRUNCATE] + f"... [+{len(flat) - _CONV_TRUNCATE} chars]"
+
+
+def log_inbound(*, chat_id: int, user_id: int, sender: str, text: str | None) -> None:
+    conv_logger.info(
+        "chat=%s user=%s sender=%s in: %s",
+        chat_id,
+        user_id,
+        sender,
+        _truncate(text),
+    )
+
+
+def log_outbound(*, chat_id: int, source: str, text: str | None) -> None:
+    conv_logger.info(
+        "chat=%s source=%s out: %s", chat_id, source, _truncate(text)
+    )
+
 
 @dataclass(frozen=True)
 class AuthDecision:
@@ -77,6 +113,9 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         _log_unauthorized(deps, chat, user, decision)
         return
 
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
+
     try:
         await ctx.bot.send_chat_action(chat.id, ChatAction.TYPING)
     except TelegramError:
@@ -92,10 +131,13 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         reply = deps.voice.error_reply
 
     if reply:
+        log_outbound(chat_id=chat.id, source="pipeline", text=reply)
         try:
             await message.reply_text(reply)
         except TelegramError:
             logger.exception("failed to send reply")
+    else:
+        log_outbound(chat_id=chat.id, source="pipeline", text="(silent)")
 
 
 def _log_unauthorized(
@@ -138,6 +180,7 @@ async def _maybe_handle_onboarding(
         return False
     if step is None:
         return False
+    log_outbound(chat_id=chat_id, source="setup", text=step.reply)
     try:
         await message.reply_text(step.reply)
     except TelegramError:
@@ -185,12 +228,12 @@ START_TEXT_HE = (
 
 async def on_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Authorized capability summary. Deterministic; no LLM call."""
-    await _reply_authorized_static(update, ctx, en=HELP_TEXT_EN, he=HELP_TEXT_HE)
+    await _reply_authorized_static(update, ctx, en=HELP_TEXT_EN, he=HELP_TEXT_HE, source="help")
 
 
 async def on_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Authorized greeting + pointer to /help. Deterministic; no LLM call."""
-    await _reply_authorized_static(update, ctx, en=START_TEXT_EN, he=START_TEXT_HE)
+    await _reply_authorized_static(update, ctx, en=START_TEXT_EN, he=START_TEXT_HE, source="start")
 
 
 async def on_setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -211,12 +254,15 @@ async def on_setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if not decision.accepted:
         return
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
         result = start_setup(deps.db, deps.clock, deps.voice, chat_id=chat.id, hebrew=hebrew)
     except Exception:
         logger.exception("/setup failed to start")
         return
+    log_outbound(chat_id=chat.id, source="setup", text=result.reply)
     try:
         await message.reply_text(result.reply)
     except TelegramError:
@@ -241,12 +287,15 @@ async def on_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if not decision.accepted:
         return
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
         text = view_profile(deps.db, deps.voice, hebrew=hebrew)
     except Exception:
         logger.exception("/profile render failed")
         return
+    log_outbound(chat_id=chat.id, source="profile", text=text)
     try:
         await message.reply_text(text)
     except TelegramError:
@@ -271,6 +320,8 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if not decision.accepted:
         return
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     if has_active_setup(deps.db, chat.id):
         try:
             handle_step(
@@ -287,6 +338,7 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             if looks_hebrew(message.text or "")
             else deps.voice.setup.en
         )
+        log_outbound(chat_id=chat.id, source="cancel", text=copy.cancelled)
         try:
             await message.reply_text(copy.cancelled)
         except TelegramError:
@@ -299,6 +351,7 @@ async def _reply_authorized_static(
     *,
     en: str,
     he: str,
+    source: str,
 ) -> None:
     deps = _deps_from_ctx(ctx)
     if deps is None:
@@ -316,7 +369,10 @@ async def _reply_authorized_static(
     )
     if not decision.accepted:
         return
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     text = he if looks_hebrew(message.text or "") else en
+    log_outbound(chat_id=chat.id, source=source, text=text)
     try:
         await message.reply_text(text)
     except TelegramError:
@@ -335,7 +391,14 @@ async def on_whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if chat is None or user is None or message is None:
         return
+    log_inbound(
+        chat_id=chat.id,
+        user_id=user.id,
+        sender=user.first_name or "?",
+        text=message.text,
+    )
     text = f"chat_id={chat.id}\nyour user_id={user.id}\nname={user.first_name or ''}"
+    log_outbound(chat_id=chat.id, source="whoami", text=text)
     try:
         await message.reply_text(text)
     except TelegramError:

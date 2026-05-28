@@ -30,6 +30,10 @@ from agent.pipeline import PipelineDeps
 
 logger = logging.getLogger(__name__)
 
+# Mirrors agent.telegram_bot.conv_logger so a proactive slot fire shows
+# up in the same conversation stream as caregiver-triggered turns.
+conv_logger = logging.getLogger("agent.conversation")
+
 
 SendFn = Callable[[int, str], Awaitable[None]]
 
@@ -109,6 +113,9 @@ async def run_slot_job(
             )
             return
         copy = slot.copy_he if decision.language == "he" else slot.copy_en
+        conv_logger.info(
+            "chat=%s source=proactive:%s out: %s", chat_id, slot.name, copy
+        )
         try:
             await send(chat_id, copy)
         except TelegramError:

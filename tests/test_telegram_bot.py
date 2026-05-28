@@ -267,3 +267,85 @@ async def test_logs_do_not_leak_token(deps: PipelineDeps, caplog: pytest.LogCapt
     with caplog.at_level("DEBUG"):
         await on_text_message(update, ctx)
     assert "DO_NOT_LEAK_TOKEN" not in caplog.text
+
+
+# --- conversation logging --------------------------------------------------
+
+
+async def test_conversation_log_captures_inbound_user_text(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="fed him 130ml", deps=deps
+    )
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await on_text_message(update, ctx)
+    assert "in:" in caplog.text
+    assert "fed him 130ml" in caplog.text
+    assert "user=22222222" in caplog.text
+    assert "sender=Dad" in caplog.text
+
+
+async def test_conversation_log_captures_outbound_pipeline_reply(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="fed him 130ml", deps=deps
+    )
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await on_text_message(update, ctx)
+    assert "out:" in caplog.text
+    assert "source=pipeline" in caplog.text
+    assert "Feed 130 ml" in caplog.text
+
+
+async def test_conversation_log_marks_silence_explicitly(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="he's so cute", deps=deps
+    )
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await on_text_message(update, ctx)
+    update.effective_message.reply_text.assert_not_called()
+    assert "out: (silent)" in caplog.text
+
+
+async def test_conversation_log_captures_help_command(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps
+    )
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await on_help(update, ctx)
+    assert "in: /help" in caplog.text
+    assert "source=help" in caplog.text
+
+
+async def test_conversation_log_truncates_very_long_payload(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    long_text = "x" * 2000
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text=long_text, deps=deps
+    )
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await on_text_message(update, ctx)
+    # Truncated form embeds the overflow count, not the full 2000 chars.
+    assert "+1500 chars" in caplog.text
+
+
+async def test_conversation_log_does_not_leak_bot_token(
+    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Even though the SecretFilter lives in main._configure_logging,
+    the conversation logger must not bake the token into its records
+    via its message format."""
+    deps.settings.TELEGRAM_BOT_TOKEN = SecretStr("CONV_DO_NOT_LEAK")
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="fed him 130ml", deps=deps
+    )
+    with caplog.at_level("INFO", logger="agent.conversation"):
+        await on_text_message(update, ctx)
+    assert "CONV_DO_NOT_LEAK" not in caplog.text
