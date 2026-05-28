@@ -17,7 +17,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
-from agent.models import EDITABLE_FIELDS, EventType, LogEventArgs, StoredEvent
+from agent.models import (
+    EDITABLE_FIELDS,
+    BabyProfile,
+    EventType,
+    LogEventArgs,
+    StoredEvent,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +71,39 @@ CREATE TABLE IF NOT EXISTS working_memory (
 );
 
 CREATE INDEX IF NOT EXISTS idx_memory_chat_ts ON working_memory(chat_id, ts);
+
+CREATE TABLE IF NOT EXISTS baby_profiles (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    baby_key                TEXT NOT NULL UNIQUE,
+    consented_name          TEXT,
+    name_consented_at       TEXT,
+    name_offer_declined_at  TEXT,
+    gender                  TEXT,
+    dob                     TEXT,
+    weight_g                REAL,
+    height_cm               REAL,
+    optional_fields_offered_at TEXT,
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL
+);
 """
+
+# Whitelisted columns the LLM tool layer is allowed to set on a profile.
+# Boolean *event* fields (`consent_to_name`, `name_offer_declined`,
+# `optional_fields_offered`) are mapped to their *_at columns by the dispatcher
+# — the model never picks a column name directly.
+PROFILE_EDITABLE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "consented_name",
+        "gender",
+        "dob",
+        "weight_g",
+        "height_cm",
+        "name_consented_at",
+        "name_offer_declined_at",
+        "optional_fields_offered_at",
+    }
+)
 
 
 class Database:
@@ -268,6 +306,79 @@ class Database:
         with self._conn:
             self._conn.execute("DELETE FROM working_memory WHERE chat_id = ?", (chat_id,))
 
+    # --- baby profile ----------------------------------------------------
+
+    def get_baby_profile(self, baby_key: str) -> BabyProfile:
+        """Return the profile row for ``baby_key``, creating it lazily if absent.
+
+        ``baby_key`` is the stable identifier used in the ``events.baby``
+        column (typically ``Settings.BABY_NAME``). Display name is stored
+        separately in ``consented_name`` and only after explicit consent.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM baby_profiles WHERE baby_key = ?", (baby_key,)
+        ).fetchone()
+        if row is None:
+            now_iso = self._clock.now().isoformat()
+            with self._conn:
+                cur = self._conn.execute(
+                    "INSERT INTO baby_profiles (baby_key, created_at, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (baby_key, now_iso, now_iso),
+                )
+            profile_id = cur.lastrowid
+            row = self._conn.execute(
+                "SELECT * FROM baby_profiles WHERE id = ?", (profile_id,)
+            ).fetchone()
+        assert row is not None
+        return _row_to_profile(row)
+
+    def upsert_baby_profile(self, baby_key: str, fields: dict[str, Any]) -> BabyProfile:
+        """Apply a whitelisted column→value diff to the profile.
+
+        The column whitelist (``PROFILE_EDITABLE_COLUMNS``) is the only set the
+        LLM tool layer is allowed to touch. ``baby_key`` is taken from
+        ``ToolContext``, not from caller input. SQL ``SET`` clauses are built
+        from a literal column tuple — column names never come from input.
+        """
+        if not fields:
+            raise ValueError("upsert_baby_profile requires at least one field.")
+        unknown = set(fields) - PROFILE_EDITABLE_COLUMNS
+        if unknown:
+            raise ValueError(f"refusing to update unknown profile columns: {sorted(unknown)}")
+        # Ensure the row exists.
+        self.get_baby_profile(baby_key)
+        set_clauses: list[str] = []
+        values: list[Any] = []
+        for col in (
+            "consented_name",
+            "gender",
+            "dob",
+            "weight_g",
+            "height_cm",
+            "name_consented_at",
+            "name_offer_declined_at",
+            "optional_fields_offered_at",
+        ):
+            if col in fields:
+                set_clauses.append(f"{col} = ?")
+                values.append(fields[col])
+        if not set_clauses:
+            raise ValueError("no editable profile fields to update.")
+        set_clauses.append("updated_at = ?")
+        values.append(self._clock.now().isoformat())
+        # set_clauses come from the literal column tuple above; values are
+        # bound via parameters. Bandit/ruff S608 false-positive.
+        sql = (
+            "UPDATE baby_profiles SET "  # noqa: S608  # nosec B608
+            + ", ".join(set_clauses)
+            + " WHERE baby_key = ?"
+        )
+        values.append(baby_key)
+        with self._conn:
+            self._conn.execute(sql, values)
+        return self.get_baby_profile(baby_key)
+
     # --- internals --------------------------------------------------------
 
     def _fetch_event(self, event_id: int) -> StoredEvent:
@@ -275,6 +386,31 @@ class Database:
         if row is None:
             raise LookupError(f"event {event_id} not found")
         return _row_to_event(row)
+
+
+def _row_to_profile(row: sqlite3.Row) -> BabyProfile:
+    def _parse_dt(v: object) -> datetime | None:
+        if not isinstance(v, str) or not v:
+            return None
+        try:
+            return datetime.fromisoformat(v)
+        except ValueError:
+            return None
+
+    return BabyProfile(
+        id=row["id"],
+        baby_key=row["baby_key"],
+        consented_name=row["consented_name"],
+        name_consented_at=_parse_dt(row["name_consented_at"]),
+        name_offer_declined_at=_parse_dt(row["name_offer_declined_at"]),
+        gender=row["gender"],
+        dob=row["dob"],
+        weight_g=row["weight_g"],
+        height_cm=row["height_cm"],
+        optional_fields_offered_at=_parse_dt(row["optional_fields_offered_at"]),
+        created_at=datetime.fromisoformat(row["created_at"]),
+        updated_at=datetime.fromisoformat(row["updated_at"]),
+    )
 
 
 def _row_to_event(row: sqlite3.Row) -> StoredEvent:

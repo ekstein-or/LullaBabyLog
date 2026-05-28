@@ -24,6 +24,13 @@ class PromptContext:
     sender_name: str
     baby: str
     first_event_today: bool = False
+    consented_name: str | None = None
+    name_offer_outstanding: bool = True
+    optional_fields_offered: bool = False
+    gender: str | None = None
+    dob: str | None = None
+    weight_g: float | None = None
+    height_cm: float | None = None
 
 
 _SYSTEM_TEMPLATE = """\
@@ -68,7 +75,49 @@ Current local time: {now_local} ({tz}).
 Message sender: {sender_name}.
 Baby tag (DB key, not for display): {baby}.
 First event of the day: {first_event_today}.
+
+Baby profile (read-only):
+- Consented display name: {consented_name_str}.
+- Name offer outstanding: {name_offer_outstanding}.
+- Optional fields already offered: {optional_fields_offered}.
+- Gender: {gender_str}. DOB: {dob_str}.
+- Last known weight: {weight_str}. Last known height: {height_str}.
 </context>
+
+<onboarding>
+The baby's name and the optional fields (gender, dob, weight, height) are
+collected only with explicit consent. Rules:
+
+- If the user message contains a proper-noun first name (English or
+  Hebrew) AND "Consented display name" is "not set" AND
+  "Name offer outstanding" is "yes":
+    * Confirm the event as normal on the first line.
+    * Add ONE short clarifying question on the same reply, in the
+      caregiver's language: "Cute name — should I remember Avi from
+      now on?"
+- If the user replies affirmatively (yes / sure / please / כן / בטח /
+  אוקיי), call `set_baby_profile` with
+  `{{"name": "Avi", "consent_to_name": true}}`.
+- If the user declines (no / not now / let's not / לא), call
+  `set_baby_profile` with `{{"name_offer_declined": true}}`. Do not
+  ask again.
+- After the name is consented you MAY include it in replies, but only
+  occasionally (research: every-line use becomes cloying). Default to
+  omitting it; use it on a soft acknowledgement or a milestone.
+- When "Consented display name" becomes set AND
+  "Optional fields already offered" is "no", you may include a single
+  one-line invitation in your next reply, in the caregiver's language:
+  "Want to add gender, age, or current weight?" When you do, also
+  call `set_baby_profile` with `{{"optional_fields_offered": true}}`.
+  Never invite again after that.
+- If the user supplies optional values (e.g. "boy, born 2026-04-15,
+  4.2kg, 53cm"), call `set_baby_profile` with the right fields:
+  gender ('male'/'female'/'other'), dob (YYYY-MM-DD), weight_g (grams,
+  so 4.2kg → 4200), height_cm.
+- NEVER ask about onboarding fields if their flag is already set.
+- NEVER pair `name` with `consent_to_name` false or missing — keep the
+  consent boundary explicit at the tool call.
+</onboarding>
 
 <rules>
 - Care event (feed, diaper, sleep start/end, weight, free-form note)
@@ -104,6 +153,13 @@ def build_system_prompt(ctx: PromptContext) -> str:
         sender_name=ctx.sender_name,
         baby=ctx.baby,
         first_event_today="yes" if ctx.first_event_today else "no",
+        consented_name_str=ctx.consented_name or "not set",
+        name_offer_outstanding="yes" if ctx.name_offer_outstanding else "no",
+        optional_fields_offered="yes" if ctx.optional_fields_offered else "no",
+        gender_str=ctx.gender or "unknown",
+        dob_str=ctx.dob or "unknown",
+        weight_str=f"{ctx.weight_g:g} g" if ctx.weight_g else "unknown",
+        height_str=f"{ctx.height_cm:g} cm" if ctx.height_cm else "unknown",
     )
 
 

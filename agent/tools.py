@@ -12,7 +12,7 @@ import logging
 import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -21,10 +21,12 @@ from pydantic import BaseModel, ValidationError
 from agent.clock import Clock
 from agent.db import Database
 from agent.models import (
+    BabyProfile,
     EventType,
     LogEventArgs,
     Metric,
     QueryLogArgs,
+    SetBabyProfileArgs,
     StoredEvent,
 )
 from agent.obsidian import ObsidianWriter, format_event_line
@@ -94,6 +96,35 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "date": {"type": "string", "description": "YYYY-MM-DD; defaults to today."},
             },
             "required": ["metric"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "set_baby_profile",
+        "description": (
+            "Persist optional baby profile fields. Only call after the user has "
+            "consented to the specific piece of information being stored. "
+            "Use `consent_to_name`=true together with `name` to record the "
+            "baby's name after the caregiver explicitly confirms. Use "
+            "`name_offer_declined`=true if the caregiver declines. Use "
+            "`optional_fields_offered`=true after you offer to collect "
+            "gender/dob/weight/height (offer at most once per profile)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "object",
+                    "description": (
+                        "Allowed keys: name (string), gender ('male'|'female'|"
+                        "'other'), dob (YYYY-MM-DD), weight_g (number, 200-30000), "
+                        "height_cm (number, 20-130), consent_to_name (boolean), "
+                        "name_offer_declined (boolean), optional_fields_offered "
+                        "(boolean)."
+                    ),
+                },
+            },
+            "required": ["fields"],
             "additionalProperties": False,
         },
     },
@@ -341,10 +372,104 @@ def _event_payload(event: StoredEvent, tz: ZoneInfo) -> dict[str, Any]:
     }
 
 
+async def _do_set_baby_profile(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = SetBabyProfileArgs.model_validate(raw_args)
+    column_fields = _intent_fields_to_columns(args.fields, ctx.clock.now())
+    if not column_fields:
+        return ToolResult(ok=False, error="set_baby_profile: nothing to update.")
+    profile = ctx.db.upsert_baby_profile(ctx.baby, column_fields)
+    confirmation = _confirm_profile_update(profile, column_fields)
+    return ToolResult(
+        ok=True,
+        confirmation=confirmation,
+        data={"profile": _profile_payload(profile)},
+    )
+
+
+def _intent_fields_to_columns(
+    fields: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Translate the LLM-facing intent vocabulary into DB column updates.
+
+    The model uses `name`, `consent_to_name`, `name_offer_declined`,
+    `optional_fields_offered` — semantic flags. The DB stores
+    `consented_name`, `name_consented_at`, `name_offer_declined_at`,
+    `optional_fields_offered_at`. The mapping happens here so the model
+    never sees raw column names and never picks them.
+    """
+    now_iso = now.isoformat()
+    out: dict[str, Any] = {}
+    if "gender" in fields:
+        out["gender"] = fields["gender"]
+    if "dob" in fields:
+        out["dob"] = (
+            fields["dob"].isoformat() if hasattr(fields["dob"], "isoformat") else fields["dob"]
+        )
+    if "weight_g" in fields:
+        out["weight_g"] = float(fields["weight_g"]) if fields["weight_g"] is not None else None
+    if "height_cm" in fields:
+        out["height_cm"] = (
+            float(fields["height_cm"]) if fields["height_cm"] is not None else None
+        )
+    if fields.get("consent_to_name") is True:
+        name_value = fields.get("name")
+        if not isinstance(name_value, str) or not name_value.strip():
+            raise ValueError("consent_to_name=true requires a non-empty `name`.")
+        out["consented_name"] = name_value.strip()
+        out["name_consented_at"] = now_iso
+    elif "name" in fields and fields.get("consent_to_name") is not False:
+        # Bare `name` without consent flag — treat as a no-op to keep the
+        # consent boundary explicit. The model is instructed to always pair
+        # `name` with `consent_to_name=true`.
+        pass
+    if fields.get("name_offer_declined") is True:
+        out["name_offer_declined_at"] = now_iso
+    if fields.get("optional_fields_offered") is True:
+        out["optional_fields_offered_at"] = now_iso
+    return out
+
+
+def _confirm_profile_update(profile: BabyProfile, diff: dict[str, Any]) -> str:
+    """One-line seed; the model is free to rephrase but cannot drop facts."""
+    if "consented_name" in diff:
+        return f"✓ Got it — I'll call them {profile.consented_name} from now on."
+    if "name_offer_declined_at" in diff:
+        return "✓ Noted — I won't use a name."
+    if "optional_fields_offered_at" in diff:
+        return "✓ Offered optional fields."
+    parts: list[str] = []
+    if "gender" in diff:
+        parts.append(f"gender: {profile.gender}")
+    if "dob" in diff:
+        parts.append(f"dob: {profile.dob}")
+    if "weight_g" in diff:
+        kg = (profile.weight_g or 0) / 1000
+        parts.append(f"weight: {kg:g} kg")
+    if "height_cm" in diff:
+        parts.append(f"height: {profile.height_cm:g} cm")
+    if not parts:
+        return "✓ Profile updated."
+    return "✓ Saved " + ", ".join(parts) + "."
+
+
+def _profile_payload(profile: BabyProfile) -> dict[str, Any]:
+    return {
+        "consented_name": profile.consented_name,
+        "name_known": profile.name_known,
+        "name_offer_outstanding": profile.name_offer_outstanding,
+        "gender": profile.gender,
+        "dob": profile.dob.isoformat() if profile.dob else None,
+        "weight_g": profile.weight_g,
+        "height_cm": profile.height_cm,
+        "optional_fields_offered": profile.optional_fields_offered_at is not None,
+    }
+
+
 def _register_handlers() -> None:
     _HANDLERS["log_event"] = _do_log_event
     _HANDLERS["query_log"] = _do_query_log
     _HANDLERS["edit_last"] = _do_edit_last
+    _HANDLERS["set_baby_profile"] = _do_set_baby_profile
 
 
 _register_handlers()

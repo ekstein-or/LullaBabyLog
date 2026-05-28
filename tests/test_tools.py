@@ -224,7 +224,7 @@ async def test_unknown_tool(ctx: ToolContext) -> None:
 
 def test_tool_schemas_shape() -> None:
     names = {t["name"] for t in TOOL_SCHEMAS}
-    assert names == {"log_event", "query_log", "edit_last"}
+    assert names == {"log_event", "query_log", "edit_last", "set_baby_profile"}
     for tool in TOOL_SCHEMAS:
         assert "input_schema" in tool
         assert tool["input_schema"]["type"] == "object"

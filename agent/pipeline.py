@@ -78,12 +78,20 @@ async def handle_message(*, chat_id: int, user_id: int, text: str, deps: Pipelin
 async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: PipelineDeps) -> str:
     logged_by = deps.settings.SENDER_MAP.get(str(user_id), "Caregiver")
     now_local = deps.clock.now().astimezone(deps.tz)
+    profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
     prompt_ctx = PromptContext(
         now_local=now_local,
         tz=deps.settings.TZ,
         sender_name=logged_by,
         baby=deps.settings.BABY_NAME,
         first_event_today=_is_first_event_today(deps, now_local),
+        consented_name=profile.consented_name if profile.name_known else None,
+        name_offer_outstanding=profile.name_offer_outstanding,
+        optional_fields_offered=profile.optional_fields_offered_at is not None,
+        gender=profile.gender,
+        dob=profile.dob.isoformat() if profile.dob else None,
+        weight_g=profile.weight_g,
+        height_cm=profile.height_cm,
     )
     system_prompt = build_system_prompt(prompt_ctx)
 

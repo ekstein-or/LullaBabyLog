@@ -45,6 +45,25 @@ EDITABLE_FIELDS: frozenset[str] = frozenset(
     {"amount_ml", "food", "diaper", "weight_g", "note", "ts"}
 )
 
+# Profile fields the LLM tool layer is allowed to set. The dispatcher maps
+# the three boolean "intent" flags onto their *_at timestamp columns; the
+# model never picks column names directly.
+PROFILE_INTENT_FIELDS: frozenset[str] = frozenset(
+    {"consent_to_name", "name_offer_declined", "optional_fields_offered"}
+)
+PROFILE_VALUE_FIELDS: frozenset[str] = frozenset(
+    {"name", "gender", "dob", "weight_g", "height_cm"}
+)
+PROFILE_ALLOWED_FIELDS: frozenset[str] = PROFILE_INTENT_FIELDS | PROFILE_VALUE_FIELDS
+
+ALLOWED_GENDERS: tuple[str, ...] = ("male", "female", "other")
+MIN_BABY_DOB = date_cls(2018, 1, 1)
+MAX_NAME_LENGTH = 60
+MIN_WEIGHT_G = 200.0
+MAX_WEIGHT_G_PROFILE = 30000.0
+MIN_HEIGHT_CM = 20.0
+MAX_HEIGHT_CM = 130.0
+
 MIN_PLAUSIBLE_TS = datetime(2000, 1, 1, tzinfo=UTC)
 FUTURE_TS_SLACK_SECONDS = 5 * 60
 
@@ -160,6 +179,114 @@ def _check_ts_field(value: Any, *, now: datetime | None) -> None:
         raise ValueError("ts is implausibly old.")
     if now is not None and (parsed - now).total_seconds() > FUTURE_TS_SLACK_SECONDS:
         raise ValueError("ts is more than 5 minutes in the future.")
+
+
+class BabyProfile(BaseModel):
+    """A row from the ``baby_profiles`` table.
+
+    ``consented_name`` is the *display* name surfaced in chat replies after
+    explicit consent. It is intentionally separate from ``baby_key`` (the
+    stable identifier used in the ``events.baby`` column).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    baby_key: str
+    consented_name: str | None = None
+    name_consented_at: datetime | None = None
+    name_offer_declined_at: datetime | None = None
+    gender: str | None = None
+    dob: date_cls | None = None
+    weight_g: float | None = None
+    height_cm: float | None = None
+    optional_fields_offered_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def name_known(self) -> bool:
+        return self.consented_name is not None and self.name_consented_at is not None
+
+    @property
+    def name_offer_outstanding(self) -> bool:
+        """True when the bot has neither consented a name nor been declined."""
+        return not self.name_known and self.name_offer_declined_at is None
+
+
+class SetBabyProfileArgs(BaseModel):
+    """Validated arguments for the ``set_baby_profile`` tool.
+
+    Like ``EditLastArgs``, the LLM can supply only whitelisted fields; the
+    DB layer applies a second whitelist before any UPDATE runs. Booleans
+    ``consent_to_name`` / ``name_offer_declined`` / ``optional_fields_offered``
+    are *intent flags* that the dispatcher maps to ``*_at`` timestamp columns.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    fields: dict[str, Any] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _whitelist_and_validate(self) -> SetBabyProfileArgs:
+        unknown = set(self.fields) - PROFILE_ALLOWED_FIELDS
+        if unknown:
+            raise ValueError(f"unknown profile fields: {sorted(unknown)}")
+        _validate_profile_field_values(self.fields)
+        return self
+
+
+def _validate_profile_field_values(fields: dict[str, Any]) -> None:
+    if "name" in fields:
+        _check_profile_name(fields["name"])
+    if (
+        "gender" in fields
+        and fields["gender"] is not None
+        and fields["gender"] not in ALLOWED_GENDERS
+    ):
+        raise ValueError(f"gender must be one of {sorted(ALLOWED_GENDERS)}.")
+    if "dob" in fields and fields["dob"] is not None:
+        _check_profile_dob(fields["dob"])
+    if "weight_g" in fields and fields["weight_g"] is not None:
+        v = fields["weight_g"]
+        if not isinstance(v, int | float) or v < MIN_WEIGHT_G or v > MAX_WEIGHT_G_PROFILE:
+            raise ValueError(f"weight_g must be in [{MIN_WEIGHT_G}, {MAX_WEIGHT_G_PROFILE}].")
+    if "height_cm" in fields and fields["height_cm"] is not None:
+        v = fields["height_cm"]
+        if not isinstance(v, int | float) or v < MIN_HEIGHT_CM or v > MAX_HEIGHT_CM:
+            raise ValueError(f"height_cm must be in [{MIN_HEIGHT_CM}, {MAX_HEIGHT_CM}].")
+    for intent in PROFILE_INTENT_FIELDS:
+        if intent in fields and not isinstance(fields[intent], bool):
+            raise ValueError(f"{intent} must be a boolean.")
+
+
+def _check_profile_name(value: Any) -> None:
+    if value is None:
+        return  # explicit None clears the name; allowed.
+    if not isinstance(value, str):
+        raise ValueError("name must be a string.")
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("name must be non-empty.")
+    if len(stripped) > MAX_NAME_LENGTH:
+        raise ValueError(f"name must be <= {MAX_NAME_LENGTH} characters.")
+
+
+def _check_profile_dob(value: Any) -> None:
+    if isinstance(value, str):
+        try:
+            parsed = date_cls.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("dob must be ISO date YYYY-MM-DD.") from exc
+    elif isinstance(value, date_cls):
+        parsed = value
+    else:
+        raise ValueError("dob must be ISO date string or date object.")
+    today = datetime.now(UTC).date()
+    if parsed > today:
+        raise ValueError("dob cannot be in the future.")
+    if parsed < MIN_BABY_DOB:
+        raise ValueError(f"dob must be on or after {MIN_BABY_DOB.isoformat()}.")
 
 
 class StoredEvent(BaseModel):
