@@ -9,12 +9,26 @@ fallback to defaults.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Mirrors python-dotenv's inline-comment rule: <space>#<anything>$ on an
+# unquoted value is a comment. Applied here so an env var exported into the
+# shell by mistake (e.g. ``export $(cat .env.example)``) loads the same way
+# a fresh ``.env`` read would. Quoted values (handled by python-dotenv before
+# we see them) are unaffected.
+_INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
+
+
+def _strip_inline_comment(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    return _INLINE_COMMENT_RE.sub("", value).rstrip()
 
 
 class Settings(BaseSettings):
@@ -60,9 +74,29 @@ class Settings(BaseSettings):
     @field_validator("TELEGRAM_GROUP_ID", mode="before")
     @classmethod
     def _empty_string_is_none(cls, value: object) -> object:
-        if isinstance(value, str) and value.strip() == "":
+        cleaned = _strip_inline_comment(value)
+        if isinstance(cleaned, str) and cleaned.strip() == "":
             return None
-        return value
+        return cleaned
+
+    @field_validator(
+        "LLM_PROVIDER",
+        "ANTHROPIC_MODEL",
+        "OLLAMA_BASE_URL",
+        "OLLAMA_MODEL",
+        "BABY_NAME",
+        "TZ",
+        "LOG_LEVEL",
+        mode="before",
+    )
+    @classmethod
+    def _strip_inline_comments_str(cls, value: object) -> object:
+        return _strip_inline_comment(value)
+
+    @field_validator("WORKING_MEMORY_TURNS", mode="before")
+    @classmethod
+    def _strip_inline_comments_int(cls, value: object) -> object:
+        return _strip_inline_comment(value)
 
     @field_validator("SENDER_MAP", mode="before")
     @classmethod

@@ -150,6 +150,41 @@ def test_ollama_does_not_require_api_key(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
 
 @pytest.mark.usefixtures("clean_env")
+def test_inline_comment_in_env_var_is_stripped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A shell-exported env var with a trailing ``# comment`` should load
+    cleanly. This mirrors python-dotenv's behavior on .env files and prevents
+    the footgun where ``export $(cat .env.example)`` pollutes the shell with
+    values like ``LLM_PROVIDER=claude   # claude | ollama``.
+    """
+    env = _good_env()
+    env["LLM_PROVIDER"] = "claude            # claude | ollama"
+    env["BABY_NAME"] = "baby # the baby"
+    env["TZ"] = "Asia/Jerusalem    # explicit"
+    _apply(monkeypatch, env)
+    monkeypatch.chdir(tmp_path)
+    s = load_settings()
+    assert s.LLM_PROVIDER == "claude"
+    assert s.BABY_NAME == "baby"
+    assert s.TZ == "Asia/Jerusalem"
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_inline_comment_in_int_env_var_is_stripped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env = _good_env()
+    env["TELEGRAM_GROUP_ID"] = "-1001234567890    # the configured group id"
+    env["WORKING_MEMORY_TURNS"] = "20   # how many turns"
+    _apply(monkeypatch, env)
+    monkeypatch.chdir(tmp_path)
+    s = load_settings()
+    assert s.TELEGRAM_GROUP_ID == -1001234567890
+    assert s.WORKING_MEMORY_TURNS == 20
+
+
+@pytest.mark.usefixtures("clean_env")
 def test_env_example_loads_when_required_values_filled_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
