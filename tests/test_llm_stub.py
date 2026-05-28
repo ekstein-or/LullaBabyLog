@@ -98,6 +98,60 @@ async def test_chatter_is_silent() -> None:
     assert res.text == ""
 
 
+@pytest.mark.parametrize(
+    "greeting",
+    ["hi", "Hello", "hey", "good morning", "Howdy.", "morning"],
+)
+async def test_greeting_gets_brief_english_reply(greeting: str) -> None:
+    stub = _make()
+    res = await stub.complete(system="", messages=_user(greeting), tools=[])
+    assert res.tool_calls == []
+    assert "feed" in res.text.lower()
+    assert "log" in res.text.lower()
+    # Must NOT be a sycophancy opener.
+    for banned in ("Great", "Absolutely", "Of course", "Happy to help"):
+        assert banned not in res.text
+
+
+@pytest.mark.parametrize("greeting", ["שלום", "היי", "בוקר טוב"])
+async def test_greeting_gets_brief_hebrew_reply(greeting: str) -> None:
+    stub = _make()
+    res = await stub.complete(system="", messages=_user(greeting), tools=[])
+    assert res.tool_calls == []
+    assert any("֐" <= ch <= "׿" for ch in res.text), (
+        f"Expected Hebrew reply to a Hebrew greeting; got: {res.text!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "help",
+        "?",
+        "what can you do?",
+        "what can I ask?",
+        "how does this work?",
+        "what is this",
+    ],
+)
+async def test_capability_question_gets_capability_reply(question: str) -> None:
+    stub = _make()
+    res = await stub.complete(system="", messages=_user(question), tools=[])
+    assert res.tool_calls == []
+    text = res.text.lower()
+    assert "feed" in text
+    assert "diaper" in text
+
+
+async def test_capability_question_in_hebrew_gets_hebrew_reply() -> None:
+    stub = _make()
+    res = await stub.complete(
+        system="", messages=_user("מה אפשר לעשות פה?"), tools=[]
+    )
+    assert res.tool_calls == []
+    assert any("֐" <= ch <= "׿" for ch in res.text)
+
+
 async def test_force_overrides_pattern() -> None:
     stub = _make()
     stub.force = [

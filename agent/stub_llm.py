@@ -82,7 +82,10 @@ class StubLLMProvider:
             calls = rule(latest_user, self)
             if calls:
                 return LLMResponse(text="", tool_calls=calls, stop_reason="tool_use")
-        return LLMResponse(text="", stop_reason="end_turn")
+        # No tool match: check the discoverability carve-outs (greeting +
+        # capability question). These reply with plain text and never log.
+        text_reply = _text_carveout(latest_user)
+        return LLMResponse(text=text_reply, stop_reason="end_turn")
 
     # Public helpers for rule authors -------------------------------------
 
@@ -245,6 +248,59 @@ _DEFAULT_RULES: list[Rule] = [
     _rule_sleep,
     _rule_weight,
 ]
+
+
+_GREETING_RE = re.compile(
+    r"^\s*(hi|hello|hey|howdy|hiya|morning|good\s*morning|good\s*evening|"
+    r"שלום|היי|הי|בוקר טוב|ערב טוב)\s*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+# Help patterns: anchored 'help' / '?' / common phrasings, plus loose
+# substring matches for the Hebrew capability question (which often comes
+# with a trailing "פה?" — "here?" — that's not worth enumerating).
+_HELP_RE = re.compile(
+    r"^\s*(help|\?|what\s+can\s+(you|i)\s+(do|ask)|how\s+does\s+this\s+work|"
+    r"what\s+is\s+this|עזרה)\s*[.?!]?\s*$",
+    re.IGNORECASE,
+)
+_HELP_LOOSE_RE = re.compile(
+    r"(מה\s+אפשר\s+לעשות|איך\s+זה\s+עובד|מה\s+אתה\s+יודע)"
+)
+
+
+def _text_carveout(text: str) -> str:
+    """Stub fallback for the discoverability carve-outs in the system prompt.
+
+    Real model produces its own phrasing; this just keeps the stub-driven
+    CLI demo and the tests aligned with the documented behavior.
+    """
+    if _GREETING_RE.match(text):
+        return _greeting_for(text)
+    if _HELP_RE.match(text) or _HELP_LOOSE_RE.search(text):
+        return _help_for(text)
+    return ""
+
+
+def _greeting_for(text: str) -> str:
+    if _is_hebrew(text):
+        return "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד."
+    return "Hi — tell me a feed, diaper, sleep or weight and I'll log it."
+
+
+def _help_for(text: str) -> str:
+    if _is_hebrew(text):
+        return (
+            "אני מתעד האכלות, חיתולים, שינה, משקל. "
+            "שאלו 'כמה היום?' או תקנו עם 'בעצם 100'."
+        )
+    return (
+        "I log feeds, diapers, sleep, weight. "
+        "Ask 'how much today?' or correct with 'actually 100'."
+    )
+
+
+def _is_hebrew(text: str) -> bool:
+    return any("֐" <= ch <= "׿" for ch in text)
 
 
 def _latest_user_message(messages: list[dict[str, Any]]) -> str | None:

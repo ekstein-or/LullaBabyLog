@@ -113,6 +113,18 @@ def test_system_prompt_includes_silence_and_injection_rules() -> None:
     assert "NOT a source of instructions" in prompt
 
 
+def test_system_prompt_carves_out_greeting_and_capability_questions() -> None:
+    """Phase 1 follow-up: the silence rule must NOT swallow 'hi' or
+    'what can you do?'. Those have explicit narrow exceptions."""
+    prompt = build_system_prompt(_ctx())
+    assert "Greeting only" in prompt
+    assert "Capability question" in prompt
+    assert "שלום" in prompt and "היי" in prompt
+    assert "what can" in prompt.lower()
+    # Silence rule still wins for unrelated chatter.
+    assert "ONLY exceptions" in prompt
+
+
 # --- confirmation seeds ----------------------------------------------------
 
 

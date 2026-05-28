@@ -113,6 +113,85 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             logger.exception("failed to send reply")
 
 
+HELP_TEXT_EN = (
+    "I log feeds, diapers, sleep, weight.\n"
+    "Examples:\n"
+    "  • 'fed him 130ml just now'\n"
+    "  • 'wet diaper'\n"
+    "  • 'down for a nap' / 'he just woke up'\n"
+    "  • 'weighed 4.2kg'\n"
+    "Questions:\n"
+    "  • 'how much today?'\n"
+    "  • 'when was the last feed?'\n"
+    "  • 'time since last feed?'\n"
+    "Corrections: 'actually that was 100'."
+)
+HELP_TEXT_HE = (
+    "אני מתעד האכלות, חיתולים, שינה, משקל.\n"
+    "דוגמאות:\n"
+    "  • 'האכלתי אותו 130 מל עכשיו'\n"
+    "  • 'חיתול רטוב'\n"
+    "  • 'הולך לישון' / 'הוא התעורר'\n"
+    "  • 'שקלתי 4.2 קג'\n"
+    "שאלות:\n"
+    "  • 'כמה היום?'\n"
+    "  • 'מתי הייתה ההאכלה האחרונה?'\n"
+    "  • 'כמה זמן מאז ההאכלה האחרונה?'\n"
+    "תיקונים: 'בעצם זה היה 100'."
+)
+START_TEXT_EN = (
+    "Hi — tell me a feed, diaper, sleep or weight and I'll log it. "
+    "Send /help for the full list."
+)
+START_TEXT_HE = (
+    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. שלחו /help לרשימה המלאה."
+)
+
+
+async def on_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Authorized capability summary. Deterministic; no LLM call."""
+    await _reply_authorized_static(update, ctx, en=HELP_TEXT_EN, he=HELP_TEXT_HE)
+
+
+async def on_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Authorized greeting + pointer to /help. Deterministic; no LLM call."""
+    await _reply_authorized_static(update, ctx, en=START_TEXT_EN, he=START_TEXT_HE)
+
+
+async def _reply_authorized_static(
+    update: Update,
+    ctx: ContextTypes.DEFAULT_TYPE,
+    *,
+    en: str,
+    he: str,
+) -> None:
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    if chat is None or user is None or message is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        return
+    text = he if _looks_hebrew(message.text or "") else en
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("static reply failed")
+
+
+def _looks_hebrew(text: str) -> bool:
+    return any("֐" <= ch <= "׿" for ch in text)
+
+
 async def on_whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """First-run helper. Tells a sender their numeric id + the chat id.
 
@@ -137,6 +216,8 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app = ApplicationBuilder().token(token).build()
     app.bot_data["deps"] = deps
     app.add_handler(CommandHandler("whoami", on_whoami))
+    app.add_handler(CommandHandler("help", on_help))
+    app.add_handler(CommandHandler("start", on_start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
     return app
 
@@ -150,9 +231,15 @@ def _deps_from_ctx(ctx: ContextTypes.DEFAULT_TYPE) -> PipelineDeps | None:
 
 
 __all__ = [
+    "HELP_TEXT_EN",
+    "HELP_TEXT_HE",
+    "START_TEXT_EN",
+    "START_TEXT_HE",
     "AuthDecision",
     "authorize",
     "build_application",
+    "on_help",
+    "on_start",
     "on_text_message",
     "on_whoami",
 ]

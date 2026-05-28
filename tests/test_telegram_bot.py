@@ -22,7 +22,16 @@ from agent.db import Database
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
 from agent.stub_llm import StubLLMProvider
-from agent.telegram_bot import authorize, on_text_message
+from agent.telegram_bot import (
+    HELP_TEXT_EN,
+    HELP_TEXT_HE,
+    START_TEXT_EN,
+    START_TEXT_HE,
+    authorize,
+    on_help,
+    on_start,
+    on_text_message,
+)
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
@@ -210,6 +219,54 @@ async def test_discovery_mode_logs_chat_and_user_ids_at_info(
     assert "discovery" in caplog.text
     assert "-100777" in caplog.text
     assert "22222222" in caplog.text
+
+
+async def test_help_command_known_user_returns_english_text(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps
+    )
+    await on_help(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once_with(HELP_TEXT_EN)
+
+
+async def test_help_command_hebrew_input_returns_hebrew_text(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="/help עזרה", deps=deps
+    )
+    await on_help(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once_with(HELP_TEXT_HE)
+
+
+async def test_help_command_unauthorized_silent(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=42, user_id=22222222, text="/help", deps=deps
+    )
+    await on_help(update, ctx)
+    update.effective_message.reply_text.assert_not_called()
+
+
+async def test_start_command_known_user_returns_intro(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="/start", deps=deps
+    )
+    await on_start(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once_with(START_TEXT_EN)
+
+
+async def test_start_command_hebrew_returns_hebrew_intro(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="/start שלום", deps=deps
+    )
+    await on_start(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once_with(START_TEXT_HE)
+
+
+async def test_start_command_unauthorized_silent(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(
+        chat_id=42, user_id=22222222, text="/start", deps=deps
+    )
+    await on_start(update, ctx)
+    update.effective_message.reply_text.assert_not_called()
 
 
 async def test_logs_do_not_leak_token(deps: PipelineDeps, caplog: pytest.LogCaptureFixture) -> None:
