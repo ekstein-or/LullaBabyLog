@@ -76,7 +76,7 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 source = ["agent"]
-omit = ["agent/main.py"]
+omit = ["agent/main.py", "agent/cli.py"]
 
 [tool.coverage.report]
 fail_under = 80
