@@ -51,3 +51,6 @@ coverage.xml
 # Logs
 *.log
 logs/
+
+# Planning docs are local-only, never committed
+docs/plans/

@@ -7,7 +7,7 @@ codebase as of voice `2.6` / the v2 merge.
 For the engineering workflow see [CONTRIBUTING.md](../CONTRIBUTING.md); for the
 threat model see [SECURITY.md](../SECURITY.md); for the always-loaded agent
 contract see [CLAUDE.md](../CLAUDE.md); for the v2 roadmap see
-[V2_PLAN.md](V2_PLAN.md).
+`docs/plans/` (untracked — local planning notes, not in version control).
 
 ---
 
