@@ -31,14 +31,18 @@ from agent.config import (
 )
 from agent.db import Database
 from agent.insights import (
+    WakeWindow,
     age_in_weeks,
     handoff_snapshot,
     hydration_status,
+    last_event_fact,
+    nearing_wake_window,
     predict_next_feed,
     predict_next_nap,
     sleep_state,
     wake_window_for_age,
 )
+from agent.lang import Language
 from agent.models import (
     BabyProfile,
     EventType,
@@ -111,7 +115,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "('how long has she been up?'), next_nap and next_feed (suggestive "
             "predictions), hydration (wet-diaper count vs target). The returned data "
             "carries only numbers/times/booleans — phrase them; never invent figures. "
-            "If the result has a `disclaimer` field, weave it in verbatim."
+            "If the result has a `disclaimer` field, weave it in verbatim. The "
+            "insight metrics (handoff, time_awake, next_nap, next_feed, hydration) "
+            "are always 'as of now'; the `date` argument applies only to "
+            "daily_summary, feed_total, count_by_type, and sleep_duration."
         ),
         "input_schema": {
             "type": "object",
@@ -206,7 +213,7 @@ class ToolContext:
     insights: InsightsConfig = field(default_factory=load_insights)
     # The language of the caregiver's latest message; used to return the
     # health-verification disclaimer in the matching language.
-    reply_language: str = "en"
+    reply_language: Language = "en"
 
     @property
     def dedupe_window(self) -> timedelta:
@@ -434,10 +441,10 @@ def _run_day_metric(
     if metric == "time_since_last":
         if type_ is None:
             raise ValueError("time_since_last requires a type filter.")
-        delta = ctx.db.time_since_last(ctx.baby, type_)
+        fact = last_event_fact(ctx.db, ctx.baby, type_, ctx.clock.now())
         return {
             "type": type_,
-            "seconds": int(delta.total_seconds()) if delta is not None else None,
+            "seconds": int(fact.since.total_seconds()) if fact.since is not None else None,
         }
     if metric == "sleep_duration":
         duration = ctx.db.sleep_duration(ctx.baby, day, ctx.tz)
@@ -445,14 +452,11 @@ def _run_day_metric(
     raise ValueError(f"unknown metric: {metric}")
 
 
-def _wake_window(ctx: ToolContext) -> tuple[int | None, int | None]:
+def _wake_window(ctx: ToolContext) -> WakeWindow | None:
     profile = ctx.db.get_baby_profile(ctx.baby)
     today = ctx.clock.now().astimezone(ctx.tz).date()
     weeks = age_in_weeks(profile.dob, today)
-    window = wake_window_for_age(ctx.insights.wake_windows, weeks)
-    if window is None:
-        return None, None
-    return window.low_min, window.high_min
+    return wake_window_for_age(ctx.insights.wake_windows, weeks)
 
 
 def _metric_handoff(ctx: ToolContext) -> dict[str, Any]:
@@ -470,28 +474,21 @@ def _metric_handoff(ctx: ToolContext) -> dict[str, Any]:
 
 def _metric_time_awake(ctx: ToolContext) -> dict[str, Any]:
     state = sleep_state(ctx.db, ctx.baby, ctx.clock.now())
-    low, high = _wake_window(ctx)
+    window = _wake_window(ctx)
     awake_seconds = int(state.awake_for.total_seconds()) if state.awake_for else None
-    nearing = (
-        not state.asleep
-        and awake_seconds is not None
-        and low is not None
-        and awake_seconds >= low * 60
-    )
     return {
         "asleep": state.asleep,
         "awake_for_seconds": awake_seconds,
-        "wake_window_low_min": low,
-        "wake_window_high_min": high,
-        "nearing_window": nearing,
+        "wake_window_low_min": window.low_min if window else None,
+        "wake_window_high_min": window.high_min if window else None,
+        "nearing_window": nearing_wake_window(state, window),
     }
 
 
 def _metric_next_nap(ctx: ToolContext) -> dict[str, Any]:
     now = ctx.clock.now()
     state = sleep_state(ctx.db, ctx.baby, now)
-    weeks = age_in_weeks(ctx.db.get_baby_profile(ctx.baby).dob, now.astimezone(ctx.tz).date())
-    window = wake_window_for_age(ctx.insights.wake_windows, weeks)
+    window = _wake_window(ctx)
     pred = predict_next_nap(state, window, now)
     return {
         "earliest_local": pred.earliest.astimezone(ctx.tz).isoformat() if pred.earliest else None,
@@ -518,12 +515,16 @@ def _metric_hydration(ctx: ToolContext) -> dict[str, Any]:
     status = hydration_status(
         ctx.db, ctx.baby, ctx.clock.now(), ctx.tz, ctx.insights.hydration
     )
-    disclaimer = ctx.low_hydration_disclaimer() if status.is_low_24h else ctx.verify_disclaimer()
+    # Escalated copy only for a genuine low count — never for a logging gap.
+    disclaimer = (
+        ctx.low_hydration_disclaimer() if status.is_low_24h else ctx.verify_disclaimer()
+    )
     return {
         "wet_today": status.wet_today,
         "wet_24h": status.wet_24h,
         "target_per_day": status.target_per_day,
         "is_low": status.is_low_24h,
+        "insufficient_data": status.insufficient_data,
         "disclaimer": disclaimer,
     }
 

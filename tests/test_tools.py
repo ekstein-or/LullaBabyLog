@@ -295,3 +295,29 @@ async def test_query_hydration_disclaimer_hebrew(ctx: ToolContext) -> None:
     assert res.ok and res.data is not None
     # Hebrew copy mentions a doctor (רופא).
     assert "רופא" in res.data["disclaimer"]
+
+
+async def test_query_next_nap_with_dob(ctx: ToolContext) -> None:
+    ctx.db.upsert_baby_profile("baby", {"dob": "2026-05-14"})  # 2 weeks old at NOW
+    await _log(ctx, "sleep_end", NOW - timedelta(minutes=40))
+    res = await dispatch_tool("query_log", {"metric": "next_nap"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["earliest_local"] is not None
+    assert res.data["asleep"] is False
+
+
+async def test_query_time_awake_nearing_window(ctx: ToolContext) -> None:
+    ctx.db.upsert_baby_profile("baby", {"dob": "2026-05-14"})
+    await _log(ctx, "sleep_end", NOW - timedelta(minutes=90))
+    res = await dispatch_tool("query_log", {"metric": "time_awake"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["wake_window_low_min"] is not None
+    assert res.data["nearing_window"] is True
+
+
+async def test_query_hydration_insufficient_data(ctx: ToolContext) -> None:
+    # No diapers logged → insufficient, never a low alarm.
+    res = await dispatch_tool("query_log", {"metric": "hydration"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["insufficient_data"] is True
+    assert res.data["is_low"] is False

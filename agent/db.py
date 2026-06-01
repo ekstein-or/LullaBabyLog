@@ -347,6 +347,20 @@ class Database:
         ).fetchone()
         return int(row["c"]) if row else 0
 
+    def count_diapers(self, baby: str, start: datetime, end: datetime) -> int:
+        """Count all diaper events (any kind) in ``[start, end)``.
+
+        Used by the insights engine to tell "no diapers logged" apart from
+        "low hydration" — a zero wet-count means nothing only if diapers were
+        actually being logged.
+        """
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM events "
+            "WHERE baby = ? AND type = 'diaper' AND ts >= ? AND ts < ?",
+            (baby, start.isoformat(), end.isoformat()),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
     def sleep_duration(self, baby: str, day: date, tz: ZoneInfo) -> timedelta:
         events = self.daily_summary(baby, day, tz)
         total = timedelta()

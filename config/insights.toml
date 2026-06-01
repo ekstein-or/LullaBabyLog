@@ -40,6 +40,9 @@ buckets = [
 enabled = true
 # How many recent feeds to average when estimating the next feed interval.
 feed_interval_lookback = 6
+# Gaps shorter than this are dropped from the average (cluster feeding /
+# double-logged corrections) so a burst can't pull the estimate to "now".
+min_interval_minutes = 20
 
 # ---- Hydration -----------------------------------------------------------
 #
@@ -55,6 +58,10 @@ target_wet_per_day = 6
 # At or below this many wet diapers in a 24h window, the engine raises a
 # "low" flag and the escalated verification copy is used.
 low_wet_floor = 3
+# But only once this many diapers (any kind) have been logged in 24h — below
+# that we report "insufficient data" rather than a false low-hydration alarm
+# caused by nobody logging.
+low_signal_min_diapers = 1
 
 # ---- Health verification copy (EN/HE) ------------------------------------
 #

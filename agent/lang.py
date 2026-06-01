@@ -10,6 +10,12 @@ Hebrew speaker types ("WhatsApp share").
 
 from __future__ import annotations
 
+from typing import Literal
+
+# The two reply languages the bot speaks. Defined in this leaf module so any
+# layer (prompts, tools, scheduler) can share the type without an import cycle.
+Language = Literal["en", "he"]
+
 # Hebrew Unicode block bounds: U+0590 (ECCLESIASTICAL HEBREW PUNCTUATION
 # SOF PASUQ) through U+05FF. Quoted as the literal characters here so the
 # bounds are obvious at the call site.
@@ -24,4 +30,4 @@ def looks_hebrew(text: str | None) -> bool:
     return any(_HEBREW_LOW <= ch <= _HEBREW_HIGH for ch in text)
 
 
-__all__ = ["looks_hebrew"]
+__all__ = ["Language", "looks_hebrew"]

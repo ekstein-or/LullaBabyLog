@@ -444,6 +444,10 @@ class PredictionConfig(BaseModel):
 
     enabled: bool = True
     feed_interval_lookback: int = Field(gt=0, le=50)
+    # Feed gaps shorter than this (cluster feeding, double-logged corrections)
+    # are excluded from the interval average so a burst doesn't drag the
+    # estimate to "now" or earlier.
+    min_interval_minutes: int = Field(default=20, ge=0)
 
 
 class HydrationConfig(BaseModel):
@@ -452,6 +456,11 @@ class HydrationConfig(BaseModel):
     enabled: bool = True
     target_wet_per_day: int = Field(gt=0)
     low_wet_floor: int = Field(ge=0)
+    # The low-hydration flag only fires once at least this many diapers (of
+    # any kind) have been logged in the 24h window. Below it we report
+    # "insufficient data" instead of a false "low" alarm caused by a logging
+    # gap — never alarm a parent because nobody opened the app.
+    low_signal_min_diapers: int = Field(default=1, ge=0)
 
 
 class InsightsDisclaimer(BaseModel):

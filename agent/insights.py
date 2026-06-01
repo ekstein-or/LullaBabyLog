@@ -63,13 +63,20 @@ class FeedPrediction:
 
 @dataclass(frozen=True)
 class HydrationStatus:
-    """Wet-diaper counts (calendar day + rolling 24h) vs configured targets."""
+    """Wet-diaper counts (calendar day + rolling 24h) vs configured targets.
+
+    ``insufficient_data`` is True when too few diapers of any kind were logged
+    in the window to say anything about hydration — distinct from a genuine
+    low count. ``is_low_24h`` is never True when data is insufficient, so a
+    logging gap can't trigger a false health alarm.
+    """
 
     wet_today: int
     wet_24h: int
     target_per_day: int
     floor: int
     is_low_24h: bool
+    insufficient_data: bool
 
 
 @dataclass(frozen=True)
@@ -149,6 +156,17 @@ def predict_next_nap(state: SleepState, window: WakeWindow | None, now: datetime
     return NapPrediction(earliest=earliest, latest=latest, nearing=now >= earliest)
 
 
+def nearing_wake_window(state: SleepState, window: WakeWindow | None) -> bool:
+    """True when an awake baby has been up at least the low edge of the window.
+
+    Single source of truth for "nearing the nap" so the tools layer never
+    re-derives it. Equivalent to ``now >= predicted earliest nap``.
+    """
+    if state.asleep or window is None or state.awake_for is None:
+        return False
+    return state.awake_for >= timedelta(minutes=window.low_min)
+
+
 def predict_next_feed(
     db: Database, baby: str, now: datetime, cfg: PredictionConfig
 ) -> FeedPrediction:
@@ -162,9 +180,15 @@ def predict_next_feed(
     feeds = db.recent_events(baby, "feed", cfg.feed_interval_lookback)
     if len(feeds) < 2:
         return FeedPrediction(next_estimate=None, avg_interval=None, based_on=len(feeds))
-    # recent_events is newest-first; gaps between consecutive feeds.
+    # recent_events is newest-first; gaps between consecutive feeds. Drop
+    # sub-floor gaps (cluster feeding / double-logged corrections) so a burst
+    # can't pull the estimate to "now" or earlier.
+    floor = timedelta(minutes=cfg.min_interval_minutes)
     gaps = [feeds[i].ts - feeds[i + 1].ts for i in range(len(feeds) - 1)]
-    avg = sum(gaps, timedelta()) / len(gaps)
+    usable = [g for g in gaps if g >= floor and g > timedelta()]
+    if not usable:
+        return FeedPrediction(next_estimate=None, avg_interval=None, based_on=len(feeds))
+    avg = sum(usable, timedelta()) / len(usable)
     last_feed_ts = feeds[0].ts
     return FeedPrediction(
         next_estimate=last_feed_ts + avg,
@@ -188,15 +212,19 @@ def hydration_status(
     local_now = now.astimezone(tz)
     day_start = datetime(local_now.year, local_now.month, local_now.day, tzinfo=tz)
     day_end = day_start + timedelta(days=1)
+    window_start = now - timedelta(hours=24)
     wet_today = db.count_wet_diapers(baby, day_start, day_end)
-    wet_24h = db.count_wet_diapers(baby, now - timedelta(hours=24), now)
-    is_low = cfg.enabled and wet_24h <= cfg.low_wet_floor
+    wet_24h = db.count_wet_diapers(baby, window_start, now)
+    total_24h = db.count_diapers(baby, window_start, now)
+    insufficient = cfg.enabled and total_24h < cfg.low_signal_min_diapers
+    is_low = cfg.enabled and not insufficient and wet_24h <= cfg.low_wet_floor
     return HydrationStatus(
         wet_today=wet_today,
         wet_24h=wet_24h,
         target_per_day=cfg.target_wet_per_day,
         floor=cfg.low_wet_floor,
         is_low_24h=is_low,
+        insufficient_data=insufficient,
     )
 
 
@@ -235,6 +263,7 @@ __all__ = [
     "handoff_snapshot",
     "hydration_status",
     "last_event_fact",
+    "nearing_wake_window",
     "predict_next_feed",
     "predict_next_nap",
     "sleep_state",
