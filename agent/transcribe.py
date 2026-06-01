@@ -17,8 +17,11 @@ worker thread and never blocks the polling loop.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import logging
+import os
+import subprocess  # nosec B404  # shelling to whisper-cli/ffmpeg with operator-config argv
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
@@ -106,18 +109,89 @@ class LocalWhisperTranscriber:
             raise TranscriptionError(f"transcription failed: {exc.__class__.__name__}") from exc
 
 
+# --- whisper.cpp backend (no onnxruntime) ---------------------------------
+
+# Runs an argv and returns stdout; raises TranscriptionError on failure.
+CommandRunner = Callable[[list[str]], str]
+
+
+def _default_command_runner(argv: list[str]) -> str:
+    try:
+        # argv is built from operator config (binary + model path) + fixed flags
+        # + a server-generated temp path — never from message/LLM input.
+        proc = subprocess.run(  # noqa: S603  # nosec B603  # argv is config+temp path, not user input
+            argv, capture_output=True, text=True, check=True
+        )
+    except FileNotFoundError as exc:
+        raise TranscriptionError(f"command not found: {argv[0]!r}") from exc
+    except subprocess.CalledProcessError as exc:
+        raise TranscriptionError(f"{argv[0]} failed (rc={exc.returncode})") from exc
+    return proc.stdout
+
+
+class WhisperCppTranscriber:
+    """Transcribe by shelling out to ``whisper-cli`` (whisper.cpp).
+
+    No onnxruntime dependency, so it runs where faster-whisper can't (e.g. Intel
+    macOS on Python 3.13). Uses a single GGML model (the ivrit-ai GGML model is
+    multilingual + Hebrew-tuned). Audio is converted to 16 kHz mono WAV with
+    ffmpeg first. The subprocess runner is injectable for testing.
+    """
+
+    def __init__(
+        self, cfg: TranscriptionConfig, *, runner: CommandRunner = _default_command_runner
+    ) -> None:
+        if not cfg.whispercpp_model:
+            raise TranscriptionError(
+                "whispercpp_model path is required for the whisper_cpp engine."
+            )
+        self._cfg = cfg
+        self._run = runner
+
+    def _transcribe_sync(self, audio_path: Path, mode: str) -> str:
+        language = "auto" if mode == "auto" else mode
+        wav = audio_path.with_name(audio_path.stem + ".16k.wav")
+        try:
+            self._run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(audio_path),
+                 "-ar", "16000", "-ac", "1", str(wav)]
+            )
+            out = self._run(
+                [self._cfg.whispercpp_bin, "-m", self._cfg.whispercpp_model,
+                 "-f", str(wav), "-l", language, "-nt", "-np"]
+            )
+            return out.strip()
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(wav)
+
+    async def transcribe(self, audio_path: Path, *, language_hint: str | None = None) -> str:
+        mode = language_hint or self._cfg.language
+        try:
+            return await asyncio.to_thread(self._transcribe_sync, audio_path, mode)
+        except TranscriptionError:
+            raise
+        except Exception as exc:  # any unexpected failure — wrap, never leak internals
+            logger.exception("whisper.cpp transcription failed")
+            raise TranscriptionError(f"transcription failed: {exc.__class__.__name__}") from exc
+
+
 def build_transcriber(cfg: TranscriptionConfig) -> Transcriber | None:
     """A transcriber when voice is enabled, else ``None`` (feature off)."""
     if not cfg.enabled:
         return None
+    if cfg.engine == "whisper_cpp":
+        return WhisperCppTranscriber(cfg)
     return LocalWhisperTranscriber(cfg)
 
 
 __all__ = [
+    "CommandRunner",
     "LocalWhisperTranscriber",
     "ModelFactory",
     "StubTranscriber",
     "Transcriber",
     "TranscriptionError",
+    "WhisperCppTranscriber",
     "build_transcriber",
 ]

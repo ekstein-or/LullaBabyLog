@@ -356,11 +356,15 @@ touch `models.py`, `db.py`, `tools.py`, and the Obsidian formatter together.
 
 ### 3.16 Voice transcription (optional)
 
-`agent/transcribe.py` mirrors the LLM-provider pattern: a `Transcriber` protocol,
-a `LocalWhisperTranscriber` (faster-whisper / CTranslate2), and a
-`StubTranscriber` for tests. faster-whisper is an **optional** dependency (the
-`voice` group) loaded lazily via an injectable model factory, so importing the
-module never requires the package and static analysis never resolves it.
+`agent/transcribe.py` mirrors the LLM-provider pattern: a `Transcriber` protocol
+with two engines selected by `[transcription] engine`, plus a `StubTranscriber`
+for tests. `LocalWhisperTranscriber` (faster-whisper / CTranslate2) is an
+**optional** dependency (the `voice` group) loaded lazily via an injectable model
+factory, so importing the module never requires the package and static analysis
+never resolves it. `WhisperCppTranscriber` shells out to `whisper-cli` (whisper.cpp)
+via an injectable command runner — **no onnxruntime**, so it runs where
+faster-whisper can't (e.g. Intel macOS on Python 3.13); it converts to 16 kHz mono
+with ffmpeg, then runs the GGML model (the ivrit-ai GGML model for Hebrew).
 
 `on_voice_message` (registered only when `[transcription] enabled`) authorizes
 **before** downloading, bounds duration/size, downloads to a temp file deleted in

@@ -161,17 +161,33 @@ For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process
 
 LullaBot can transcribe Telegram **voice notes** locally and run the transcript
 through the same pipeline — so *"fed her 120 at 3"* spoken works like typing it.
-It's **off by default**.
+It's **off by default**. Two engines (set `[transcription] engine` in
+`config/runtime.toml`); both transcribe locally and use the open-source
+Hebrew-finetuned [ivrit-ai](https://huggingface.co/ivrit-ai) Whisper for Hebrew.
 
+**`faster_whisper`** (default) — `pip`-installable, GPU-friendly:
 ```bash
-uv sync --group voice          # installs faster-whisper (heavy: model + native wheels)
+uv sync --group voice          # installs faster-whisper (heavy: native wheels)
 ```
-Then in `config/runtime.toml` set `[transcription] enabled = true`. Models are
-downloaded on first use and cached. Hebrew uses the open-source Hebrew-finetuned
-[`ivrit-ai/whisper-large-v3-turbo-ct2`](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2);
-English uses a standard multilingual Whisper (`model_en`, default `small`). On a
-low-power host prefer a smaller `model_en` or a GPU (`device = "cuda"`).
-A short voice note may need `ffmpeg` available for OGG/Opus decoding.
+Hebrew → [`ivrit-ai/whisper-large-v3-turbo-ct2`](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2)
+(`model_he`); English → a multilingual Whisper (`model_en`, default `small`).
+Models download on first use. *Note:* its `onnxruntime` dependency has **no wheel
+for Intel macOS on Python 3.13** — use `whisper_cpp` there.
+
+**`whisper_cpp`** — no `onnxruntime`; works on Intel macOS / anywhere:
+```bash
+brew install whisper-cpp ffmpeg     # or your platform's equivalent
+# download the ivrit-ai GGML model (ggml-model.bin):
+mkdir -p ~/.cache/lullabot-whisper
+curl -L -o ~/.cache/lullabot-whisper/ivrit.bin \
+  https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml/resolve/main/ggml-model.bin
+```
+Then set `engine = "whisper_cpp"` and `whispercpp_model = "/abs/path/ivrit.bin"`.
+
+Set `[transcription] enabled = true` to turn it on. On a low-power host prefer a
+smaller `model_en`/model or a GPU (`device = "cuda"`). `ffmpeg` is required for
+OGG/Opus decoding. Verify accuracy on your hardware with
+`tests/live_smoke_voice.py` (see its header).
 
 The bot echoes what it heard (`🎙 "…"`) next to the confirmation, so a mis-hear
 is obvious and fixable with the normal `actually 100` correction.

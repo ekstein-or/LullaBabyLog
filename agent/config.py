@@ -416,11 +416,20 @@ class TranscriptionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     enabled: bool = False
+    # "faster_whisper" (CTranslate2; needs onnxruntime) or "whisper_cpp" (shells
+    # out to whisper-cli; no onnxruntime — works where faster-whisper can't, e.g.
+    # Intel macOS on Python 3.13).
+    engine: Literal["faster_whisper", "whisper_cpp"] = "faster_whisper"
     language: Literal["auto", "en", "he"] = "auto"
+    # faster_whisper models (HF id or local path):
     model_en: str = "small"
     model_he: str = "ivrit-ai/whisper-large-v3-turbo-ct2"
     device: str = "cpu"
     compute_type: str = "int8"
+    # whisper_cpp settings: the whisper-cli binary and a single GGML model path
+    # (e.g. the ivrit-ai GGML model, which is multilingual + Hebrew-tuned).
+    whispercpp_bin: str = "whisper-cli"
+    whispercpp_model: str = ""
     max_duration_seconds: int = Field(default=120, gt=0, le=3600)
     max_file_bytes: int = Field(default=10_000_000, gt=0)
 
