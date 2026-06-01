@@ -33,7 +33,7 @@ default-groups = ["dev"]
 [dependency-groups]
 dev = [
   "pytest==9.0.3",
-  "pytest-asyncio==1.4.0",
+  "pytest-asyncio==1.3.0",
   "pytest-cov==7.0.0",
   "freezegun==1.5.5",
   "ruff==0.14.4",
@@ -48,7 +48,7 @@ dev = [
 # [transcription] enabled = true in config/runtime.toml. Heavy (model + native
 # wheels); the Hebrew model is an ivrit-ai CTranslate2 Whisper.
 voice = [
-  "faster-whisper>=1.1.0",
+  "faster-whisper==1.2.1",
 ]
 
 [tool.ruff]

@@ -13,13 +13,13 @@ Either parent types in the configured Telegram group:
 
 ```
 Mom: just fed him 130ml at 14:15
-LullaBabyLog: ✓ Feed 130ml formula at 14:15 — Mom
+LullaBabyLog: 130 ml (formula) at 14:15, Mom 🍼
 
-Dad: how much did he eat today?
-LullaBabyLog: 250ml across 2 feeds on 2026-05-28
+Dad: how much today?
+LullaBabyLog: 130 ml today, 1 feed — at 14:15.
 
 Mom: actually that was 100
-LullaBabyLog: ✓ updated 14:15 feed: amount_ml 130 → 100
+LullaBabyLog: Updated — 14:15 feed: 100 ml (was 130) ✏️
 
 Dad: he's so cute
 LullaBabyLog: (silent)
@@ -62,14 +62,14 @@ The full product & system design — overview, capabilities, component map, data
 - Python 3.13+ (pinned via `.python-version`; `uv` will auto-provision it if missing)
 - [`uv`](https://docs.astral.sh/uv/) for dependency management (recommended). Falls back to `pip` + `venv` if you prefer.
 - A Telegram account
-- Either an Anthropic API key, or a local Ollama instance (≥ 0.22.1) with a model that supports OpenAI-shape tool calling (e.g. `gemma4:e4b`)
+- Either an Anthropic API key, or a local Ollama instance (≥ 0.24.0) with a model that supports OpenAI-shape tool calling (e.g. `gemma4:e4b`)
 
 ### 1. Install
 
 **With `uv` (recommended):**
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # if you don't have uv
-git clone <your-fork>
+git clone https://github.com/ekstein-or/LullaBabyLog.git
 cd LullaBabyLog
 uv sync                # creates .venv, installs runtime + dev groups from uv.lock
 ```
@@ -78,7 +78,7 @@ That single command creates `.venv/`, installs every dependency at the version l
 
 **With `pip` (fallback, requires pip 25.1+ for [PEP 735](https://peps.python.org/pep-0735/) dependency groups):**
 ```bash
-git clone <your-fork>
+git clone https://github.com/ekstein-or/LullaBabyLog.git
 cd LullaBabyLog
 python3 -m venv .venv
 source .venv/bin/activate
@@ -98,7 +98,7 @@ uv run python -m agent.cli --provider stub --fixed-now '2026-05-28T14:00:00+03:0
 # Or with the venv activated:
 python -m agent.cli --provider stub ...
 
-# bot> ✓ Feed 130 ml (formula) at 12:15, Dad.
+# bot> 130 ml (formula) at 12:15, Dad 🍼
 cat '/tmp/lb-vault/Baby Log/2026-05-28.md'
 # - 12:15 🍼 Feed 130ml (formula) — Dad
 ```
