@@ -325,6 +325,40 @@ class VoiceInputCopy(BaseModel):
     too_long_he: str = "ההקלטה קצת ארוכה לי — אפשר קצרה יותר, או לכתוב?"
 
 
+class EnrollmentCopy(BaseModel):
+    """Per-language copy for conversational self-enrollment (agent/enrollment.py).
+
+    ``{name}`` is filled with the caregiver's self-declared name and ``{max}``
+    with the configured ``max_members``. Defaulted so a voice.toml without an
+    ``[enrollment]`` block still loads.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ask_name: str = "Hi! I don't know you yet 👋 — what should I call you? (Mom, Dad, or a name)"
+    joined: str = "👋 {name} joined the log — welcome!"
+    family_full: str = (
+        "This log already has {max} caregivers — that's the limit. Ask one of them to free a spot."
+    )
+    closed: str = "Sign-ups are closed here right now. Ask an existing caregiver to add you."
+    cancelled: str = "No problem — say hi again whenever you're ready."
+
+
+class EnrollmentByLang(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    en: EnrollmentCopy = Field(default_factory=EnrollmentCopy)
+    he: EnrollmentCopy = Field(
+        default_factory=lambda: EnrollmentCopy(
+            ask_name="היי! אני עוד לא מכירה אותך 👋 — איך לקרוא לך? (אמא, אבא, או שם)",
+            joined="👋 {name} הצטרף/ה ליומן — ברוכים הבאים!",
+            family_full=("ביומן הזה כבר יש {max} מטפלים — זו המכסה. בקשו מאחד מהם לפנות מקום."),
+            closed="ההרשמה כאן סגורה כרגע. בקשו ממטפל/ת קיים/ת להוסיף אתכם.",
+            cancelled="אין בעיה — תגידו שלום מתי שתרצו.",
+        )
+    )
+
+
 class VoiceConfig(BaseModel):
     """Persona, never-do rules, few-shot exchanges, and confirmation seeds."""
 
@@ -346,6 +380,7 @@ class VoiceConfig(BaseModel):
     profile_view: ProfileViewByLang
     checkup: CheckupByLang = Field(default_factory=CheckupByLang)
     voice_input: VoiceInputCopy = Field(default_factory=VoiceInputCopy)
+    enrollment: EnrollmentByLang = Field(default_factory=EnrollmentByLang)
 
     @field_validator("version")
     @classmethod

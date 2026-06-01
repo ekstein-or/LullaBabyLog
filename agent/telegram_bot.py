@@ -30,6 +30,7 @@ from telegram.ext import (
     filters,
 )
 
+from agent.enrollment import handle_enrollment_step, has_active_enrollment, start_enrollment
 from agent.identity import AuthDecision
 from agent.lang import looks_hebrew
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
@@ -85,6 +86,9 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     decision = deps.identity.authorize(chat.id, user.id)
+    if decision.outcome == "enroll":
+        await _maybe_handle_enrollment(deps, message, chat.id, user.id)
+        return
     if not decision.accepted:
         _log_unauthorized(deps, chat, user, decision)
         return
@@ -249,6 +253,71 @@ async def _safe_reply(message: Any, text: str, *, source: str) -> None:
         await message.reply_text(text)
     except TelegramError:
         logger.exception("%s reply failed", source)
+
+
+async def _maybe_handle_enrollment(
+    deps: PipelineDeps, message: Any, chat_id: int, user_id: int
+) -> None:
+    """Drive the stash → ask → replay flow for an unknown (``enroll``) sender.
+
+    First message: stash it and ask for a name. Their reply: enroll, announce
+    the join, and replay the stashed message through the pipeline so the
+    original log still lands. Never raises into the caller.
+    """
+    text = message.text or ""
+    hebrew = looks_hebrew(text)
+    family = deps.runtime.family
+    try:
+        if has_active_enrollment(deps.db, deps.clock, family, chat_id=chat_id, user_id=user_id):
+            result = handle_enrollment_step(
+                deps.db,
+                deps.voice,
+                deps.identity,
+                chat_id=chat_id,
+                user_id=user_id,
+                text=text,
+                hebrew=hebrew,
+            )
+        else:
+            result = start_enrollment(
+                deps.db,
+                deps.voice,
+                chat_id=chat_id,
+                user_id=user_id,
+                text=text,
+                hebrew=hebrew,
+            )
+    except Exception:
+        logger.exception("enrollment step crashed unexpectedly")
+        return
+    if result is None:
+        return
+
+    log_inbound(chat_id=chat_id, user_id=user_id, sender="(enrolling)", text=text)
+    log_outbound(chat_id=chat_id, source="enroll", text=result.reply)
+    try:
+        await message.reply_text(result.reply)
+    except TelegramError:
+        logger.exception("failed to send enrollment reply")
+
+    if not (result.enrolled and result.replay_text):
+        return
+    # Replay the stashed first message now that the sender is a caregiver.
+    try:
+        reply = await handle_message(
+            chat_id=chat_id, user_id=user_id, text=result.replay_text, deps=deps
+        )
+    except Exception:
+        logger.exception("pipeline crashed replaying enrolled message")
+        reply = deps.voice.error_reply
+    if reply:
+        log_outbound(chat_id=chat_id, source="enroll-replay", text=reply)
+        try:
+            await message.reply_text(reply)
+        except TelegramError:
+            logger.exception("failed to send replay reply")
+    else:
+        log_outbound(chat_id=chat_id, source="enroll-replay", text="(silent)")
 
 
 async def _maybe_handle_onboarding(deps: PipelineDeps, message: Any, chat_id: int) -> bool:

@@ -143,6 +143,15 @@ CREATE TABLE IF NOT EXISTS caregivers (
 
 CREATE INDEX IF NOT EXISTS idx_caregivers_lookup
     ON caregivers(family_id, telegram_user_id);
+
+CREATE TABLE IF NOT EXISTS enrollment_state (
+    chat_id      INTEGER NOT NULL,
+    user_id      INTEGER NOT NULL,
+    step         TEXT    NOT NULL,
+    pending_text TEXT,
+    updated_at   TEXT    NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
 """
 
 # Whitelisted columns the LLM tool layer is allowed to set on a profile.
@@ -192,6 +201,13 @@ ONBOARDING_PENDING_COLUMNS: frozenset[str] = frozenset(
         "pending_baby_key",
     }
 )
+
+# Allowed enrollment-state step tokens and the columns the stash may carry.
+# Same whitelist-before-SQL discipline as onboarding: column names are only
+# ever these literals, values are always bound parameters.
+ENROLLMENT_STEPS: frozenset[str] = frozenset({"awaiting_name"})
+
+ENROLLMENT_PENDING_COLUMNS: frozenset[str] = frozenset({"pending_text"})
 
 
 class Database:
@@ -711,6 +727,73 @@ class Database:
                 (1 if is_open else 0, now_iso, family.id),
             )
         return self.get_or_create_family(group_id)
+
+    # --- enrollment state (stash → ask → replay) --------------------------
+
+    def get_enrollment_state(self, chat_id: int, user_id: int) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM enrollment_state WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def upsert_enrollment_state(
+        self,
+        chat_id: int,
+        user_id: int,
+        *,
+        step: str,
+        pending: dict[str, Any] | None = None,
+    ) -> None:
+        """Insert or update the per-(chat, user) enrollment row.
+
+        ``step`` must be in :data:`ENROLLMENT_STEPS`; ``pending`` keys must be in
+        :data:`ENROLLMENT_PENDING_COLUMNS`. Both are whitelisted before any SQL
+        is built — column names never come from the caller. Mirrors
+        ``upsert_onboarding_state``.
+        """
+        if step not in ENROLLMENT_STEPS:
+            raise ValueError(f"unknown enrollment step: {step!r}")
+        pending = pending or {}
+        unknown = set(pending) - ENROLLMENT_PENDING_COLUMNS
+        if unknown:
+            raise ValueError(f"refusing to set unknown pending cols: {sorted(unknown)}")
+        now_iso = self._clock.now().isoformat()
+        existing = self.get_enrollment_state(chat_id, user_id)
+        with self._conn:
+            if existing is None:
+                cols = ["chat_id", "user_id", "step", *pending.keys(), "updated_at"]
+                placeholders = ",".join("?" for _ in cols)
+                # cols come from whitelist literals; values are bound.
+                self._conn.execute(
+                    f"INSERT INTO enrollment_state ({','.join(cols)}) "  # noqa: S608  # nosec B608
+                    f"VALUES ({placeholders})",
+                    [chat_id, user_id, step, *pending.values(), now_iso],
+                )
+            else:
+                set_clauses = ["step = ?"]
+                values: list[Any] = [step]
+                for col, value in pending.items():
+                    set_clauses.append(f"{col} = ?")
+                    values.append(value)
+                set_clauses.append("updated_at = ?")
+                values.append(now_iso)
+                values.extend([chat_id, user_id])
+                self._conn.execute(
+                    "UPDATE enrollment_state SET "  # noqa: S608  # nosec B608
+                    + ", ".join(set_clauses)
+                    + " WHERE chat_id = ? AND user_id = ?",
+                    values,
+                )
+
+    def clear_enrollment_state(self, chat_id: int, user_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM enrollment_state WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            )
 
     # --- proactive state --------------------------------------------------
 

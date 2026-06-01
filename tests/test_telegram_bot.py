@@ -182,11 +182,16 @@ async def test_unknown_chat_no_reply(deps: PipelineDeps) -> None:
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
-async def test_known_chat_unknown_user_no_reply(deps: PipelineDeps) -> None:
+async def test_known_chat_unknown_user_is_asked_to_enroll(deps: PipelineDeps) -> None:
+    # With auto_enroll on (default), an unknown sender in the authorized group
+    # is offered self-enrollment rather than dropped: their first message is
+    # stashed and they're asked for a name. No event logged yet.
     update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP, user_id=999, deps=deps)
     await on_text_message(update, ctx)
-    update.effective_message.reply_text.assert_not_called()
-    ctx.bot.send_chat_action.assert_not_called()
+    update.effective_message.reply_text.assert_awaited_once()
+    assert "call you" in update.effective_message.reply_text.call_args.args[0]
+    assert deps.db.get_enrollment_state(ALLOWED_GROUP, 999) is not None
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
 async def test_known_user_wrong_chat_no_reply(deps: PipelineDeps) -> None:

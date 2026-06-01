@@ -648,3 +648,23 @@ failed_en = "Couldn't make out that voice note — try again, or type it?"
 failed_he = "לא הצלחתי להבין את ההקלטה — אפשר לנסות שוב או לכתוב?"
 too_long_en = "That voice note's a bit long for me — a shorter one, or type it?"
 too_long_he = "ההקלטה קצת ארוכה לי — אפשר קצרה יותר, או לכתוב?"
+
+# ---- Self-enrollment copy (EN + HE) --------------------------------------
+#
+# Shown when an unknown sender in the authorized group self-enrolls (stash →
+# ask name → replay their first message). {name} is the caregiver's declared
+# name; {max} is the configured max_members. See agent/enrollment.py.
+
+[enrollment.en]
+ask_name = "Hi! I don't know you yet 👋 — what should I call you? (Mom, Dad, or a name)"
+joined = "👋 {name} joined the log — welcome!"
+family_full = "This log already has {max} caregivers — that's the limit. Ask one of them to free a spot."
+closed = "Sign-ups are closed here right now. Ask an existing caregiver to add you."
+cancelled = "No problem — say hi again whenever you're ready."
+
+[enrollment.he]
+ask_name = "היי! אני עוד לא מכירה אותך 👋 — איך לקרוא לך? (אמא, אבא, או שם)"
+joined = "👋 {name} הצטרף/ה ליומן — ברוכים הבאים!"
+family_full = "ביומן הזה כבר יש {max} מטפלים — זו המכסה. בקשו מאחד מהם לפנות מקום."
+closed = "ההרשמה כאן סגורה כרגע. בקשו ממטפל/ת קיים/ת להוסיף אתכם."
+cancelled = "אין בעיה — תגידו שלום מתי שתרצו."
