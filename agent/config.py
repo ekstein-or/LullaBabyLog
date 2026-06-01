@@ -434,6 +434,25 @@ class TranscriptionConfig(BaseModel):
     max_file_bytes: int = Field(default=10_000_000, gt=0)
 
 
+class FamilyConfig(BaseModel):
+    """Self-enrollment policy for the caregivers DB (see agent/identity.py).
+
+    Mechanism in code, policy here: ``auto_enroll`` is the master switch for
+    conversational self-enrollment, ``max_members`` bounds the roster, and the
+    stash holding an unknown sender's first message expires after
+    ``stash_ttl_minutes``. With ``auto_enroll = false`` the bot reverts to a
+    strict allowlist (only seeded/enrolled caregivers accepted) — the
+    pre-enrollment behaviour.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    auto_enroll: bool = True
+    max_members: int = Field(default=8, gt=0, le=64)
+    family_name: str | None = None
+    stash_ttl_minutes: int = Field(default=60, gt=0, le=1440)
+
+
 class RuntimeConfig(BaseModel):
     """Pipeline/orchestration knobs that do not affect the bot's voice."""
 
@@ -449,6 +468,7 @@ class RuntimeConfig(BaseModel):
         default_factory=lambda: ProactiveConfig(silence_hours=12, dedup_hours=18)
     )
     transcription: TranscriptionConfig = Field(default_factory=TranscriptionConfig)
+    family: FamilyConfig = Field(default_factory=FamilyConfig)
 
 
 class ValidationConfig(BaseModel):

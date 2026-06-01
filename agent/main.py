@@ -14,6 +14,7 @@ from typing import Any
 from agent.clock import SystemClock
 from agent.config import Settings, load_insights, load_runtime, load_settings, load_voice
 from agent.db import Database
+from agent.identity import seed_caregivers_from_sender_map
 from agent.llm import build_provider
 from agent.nudges import register_nudge_job
 from agent.obsidian import ObsidianWriter
@@ -71,6 +72,8 @@ def build_deps(settings: Settings) -> PipelineDeps:
     (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
     db = Database(settings.DB_PATH, clock)
     db.init_schema()
+    # Seed caregivers from a legacy SENDER_MAP on first run (idempotent).
+    seed_caregivers_from_sender_map(db, settings, runtime.family)
     obsidian = ObsidianWriter(
         settings.VAULT_PATH,
         tz,

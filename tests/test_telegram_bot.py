@@ -19,8 +19,9 @@ from pydantic import SecretStr
 from telegram.error import NetworkError
 
 from agent.clock import FrozenClock
-from agent.config import Settings
+from agent.config import FamilyConfig, Settings
 from agent.db import Database
+from agent.identity import IdentityResolver
 from agent.models import LogEventArgs
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
@@ -30,7 +31,6 @@ from agent.telegram_bot import (
     HELP_TEXT_HE,
     START_TEXT_EN,
     START_TEXT_HE,
-    authorize,
     build_application,
     on_checkup,
     on_error,
@@ -117,42 +117,58 @@ def _make_update_ctx(
 # --- authorize unit tests --------------------------------------------------
 
 
-def test_authorize_known_chat_known_sender() -> None:
-    assert authorize(
-        ALLOWED_GROUP, 22222222, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP
-    ).accepted
+def _resolver(
+    tmp_path: Path,
+    *,
+    group_id: int | None = ALLOWED_GROUP,
+    sender_map: dict[str, str] | None = None,
+    auto_enroll: bool = True,
+) -> IdentityResolver:
+    db = Database(tmp_path / "auth.db", FrozenClock(NOW))
+    db.init_schema()
+    settings = _settings()
+    settings.TELEGRAM_GROUP_ID = group_id
+    settings.SENDER_MAP = SENDER_MAP if sender_map is None else sender_map
+    return IdentityResolver(db=db, settings=settings, family=FamilyConfig(auto_enroll=auto_enroll))
 
 
-def test_authorize_unknown_chat_known_sender() -> None:
-    assert not authorize(
-        99, 22222222, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP
-    ).accepted
+def test_authorize_known_chat_known_sender(tmp_path: Path) -> None:
+    assert _resolver(tmp_path).authorize(ALLOWED_GROUP, 22222222).outcome == "accepted"
 
 
-def test_authorize_known_chat_unknown_sender() -> None:
-    assert not authorize(
-        ALLOWED_GROUP, 555, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP
-    ).accepted
+def test_authorize_unknown_chat_known_sender(tmp_path: Path) -> None:
+    assert _resolver(tmp_path).authorize(99, 22222222).outcome == "rejected"
 
 
-def test_authorize_unknown_chat_unknown_sender() -> None:
-    assert not authorize(99, 555, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP).accepted
+def test_authorize_known_chat_unknown_sender_enrolls(tmp_path: Path) -> None:
+    # Unknown sender in the authorized group → offered enrollment (not accepted).
+    decision = _resolver(tmp_path).authorize(ALLOWED_GROUP, 555)
+    assert decision.outcome == "enroll"
+    assert not decision.accepted
 
 
-def test_authorize_discovery_mode_rejects_with_signal_reason() -> None:
+def test_authorize_strict_mode_rejects_unknown_sender(tmp_path: Path) -> None:
+    decision = _resolver(tmp_path, auto_enroll=False).authorize(ALLOWED_GROUP, 555)
+    assert decision.outcome == "rejected"
+
+
+def test_authorize_unknown_chat_unknown_sender(tmp_path: Path) -> None:
+    assert _resolver(tmp_path).authorize(99, 555).outcome == "rejected"
+
+
+def test_authorize_discovery_mode_rejects_with_signal_reason(tmp_path: Path) -> None:
     """When no group is configured the bot accepts nothing but the rejection
     reason carries 'discovery' so the handler can log at INFO instead of DEBUG.
     """
-    decision = authorize(-100, 22222222, allowed_chat_id=None, sender_map=SENDER_MAP)
+    decision = _resolver(tmp_path, group_id=None).authorize(-100, 22222222)
     assert not decision.accepted
     assert "discovery" in decision.reason
 
 
-def test_authorize_handles_missing_ids() -> None:
-    no_chat = authorize(None, 22222222, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP)
-    no_user = authorize(ALLOWED_GROUP, None, allowed_chat_id=ALLOWED_GROUP, sender_map=SENDER_MAP)
-    assert not no_chat.accepted
-    assert not no_user.accepted
+def test_authorize_handles_missing_ids(tmp_path: Path) -> None:
+    resolver = _resolver(tmp_path)
+    assert not resolver.authorize(None, 22222222).accepted
+    assert not resolver.authorize(ALLOWED_GROUP, None).accepted
 
 
 # --- on_text_message behavioral tests --------------------------------------

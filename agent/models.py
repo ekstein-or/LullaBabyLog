@@ -25,6 +25,11 @@ from agent.config import load_runtime, load_validation
 
 EventType = Literal["feed", "diaper", "sleep_start", "sleep_end", "weight", "note"]
 DiaperKind = Literal["wet", "dirty", "both"]
+# Optional relationship label for a caregiver. ``display_name`` is what Lulla
+# actually calls them; ``role`` is a self-declared, low-stakes hint that can
+# enable future niceties (gendered Hebrew, "which parent"). Never inferred as
+# truth — only ever from an explicit self-description.
+CaregiverRole = Literal["mother", "father", "parent", "grandparent", "caregiver", "other"]
 Metric = Literal[
     "daily_summary",
     "last_event",
@@ -62,6 +67,17 @@ PROFILE_VALUE_FIELDS: frozenset[str] = frozenset({"name", "gender", "dob", "weig
 PROFILE_ALLOWED_FIELDS: frozenset[str] = PROFILE_INTENT_FIELDS | PROFILE_VALUE_FIELDS
 
 ALLOWED_GENDERS: tuple[str, ...] = ("male", "female", "other")
+
+# Whitelist of accepted caregiver roles. The DB layer rejects any ``role``
+# outside this set before writing, so a bad value can never round-trip.
+CAREGIVER_ROLES: tuple[CaregiverRole, ...] = (
+    "mother",
+    "father",
+    "parent",
+    "grandparent",
+    "caregiver",
+    "other",
+)
 
 # Policy bounds loaded from config/*.toml at import time. Tests that need
 # different bounds point ``LULLABOT_CONFIG_DIR`` at a fixture directory
@@ -332,6 +348,43 @@ class StoredEvent(BaseModel):
     weight_g: float | None = None
     note: str | None = None
     created_at: AwareDatetime
+
+
+class Family(BaseModel):
+    """A row from the ``family`` table — one per running instance in practice.
+
+    Scoped to the single configured ``TELEGRAM_GROUP_ID``. ``enrollment_open``
+    is the per-family lock toggled by ``/lock``; it gates self-enrollment of
+    new senders (the group id remains the hard auth gate regardless).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    name: str | None = None
+    telegram_group_id: int
+    enrollment_open: bool = True
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class Caregiver(BaseModel):
+    """A row from the ``caregivers`` table — a person who can log events.
+
+    ``display_name`` is the only required identity field (drives attribution,
+    e.g. "Dad logged the 2pm feed"); ``role`` is an optional self-declared
+    hint. Bound to the non-spoofable Telegram ``telegram_user_id``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    family_id: int
+    telegram_user_id: int
+    display_name: str
+    role: CaregiverRole | None = None
+    enrolled_at: AwareDatetime
+    status: Literal["active", "removed"] = "active"
 
 
 def _now_from_context(info: ValidationInfo) -> datetime | None:

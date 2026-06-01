@@ -21,6 +21,7 @@ from pydantic import SecretStr
 from agent.clock import FrozenClock, SystemClock
 from agent.config import Settings, load_runtime, load_settings, load_voice
 from agent.db import Database
+from agent.identity import seed_caregivers_from_sender_map
 from agent.llm import LLMProvider, build_provider
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps, handle_message
@@ -134,6 +135,7 @@ async def _run(args: argparse.Namespace) -> int:
     (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
     db = Database(settings.DB_PATH, clock)
     db.init_schema()
+    seed_caregivers_from_sender_map(db, settings, runtime.family)
     obsidian = ObsidianWriter(
         settings.VAULT_PATH,
         tz,

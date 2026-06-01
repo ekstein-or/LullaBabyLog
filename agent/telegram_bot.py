@@ -14,7 +14,6 @@ import contextlib
 import logging
 import os
 import tempfile
-from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -31,6 +30,7 @@ from telegram.ext import (
     filters,
 )
 
+from agent.identity import AuthDecision
 from agent.lang import looks_hebrew
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
 from agent.pipeline import PipelineDeps, handle_message
@@ -74,30 +74,6 @@ def log_outbound(*, chat_id: int, source: str, text: str | None) -> None:
     conv_logger.info("chat=%s source=%s out: %s", chat_id, source, _truncate(text))
 
 
-@dataclass(frozen=True)
-class AuthDecision:
-    accepted: bool
-    reason: str = ""
-
-
-def authorize(
-    chat_id: int | None,
-    user_id: int | None,
-    *,
-    allowed_chat_id: int | None,
-    sender_map: dict[str, str],
-) -> AuthDecision:
-    if chat_id is None or user_id is None:
-        return AuthDecision(False, "missing identifiers")
-    if allowed_chat_id is None:
-        return AuthDecision(False, "discovery: no TELEGRAM_GROUP_ID configured")
-    if chat_id != allowed_chat_id:
-        return AuthDecision(False, "unauthorized chat")
-    if str(user_id) not in sender_map:
-        return AuthDecision(False, "unauthorized sender")
-    return AuthDecision(True)
-
-
 async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     deps = _deps_from_ctx(ctx)
     if deps is None:
@@ -108,17 +84,12 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     if message is None or chat is None or user is None or message.text is None:
         return
 
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         _log_unauthorized(deps, chat, user, decision)
         return
 
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
 
     try:
@@ -149,8 +120,8 @@ def _log_unauthorized(deps: PipelineDeps, chat: Any, user: Any, decision: AuthDe
     if deps.settings.TELEGRAM_GROUP_ID is None:
         logger.info(
             "discovery: saw chat_id=%s user_id=%s (name=%s). "
-            "Copy the negative chat_id into TELEGRAM_GROUP_ID and the user_id "
-            "into SENDER_MAP, then restart.",
+            "Copy the negative chat_id into TELEGRAM_GROUP_ID and restart; "
+            "caregivers then self-enroll by saying hi in the group.",
             chat.id,
             user.id,
             getattr(user, "first_name", "?"),
@@ -188,12 +159,7 @@ async def on_voice_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     user = update.effective_user
     if message is None or chat is None or user is None or message.voice is None:
         return
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         _log_unauthorized(deps, chat, user, decision)
         return
@@ -223,7 +189,7 @@ async def on_voice_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         await _safe_reply(message, too_long if transcript is None else failed, source="voice")
         return
 
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=f"[voice] {transcript}")
     try:
         reply = await handle_message(chat_id=chat.id, user_id=user.id, text=transcript, deps=deps)
@@ -379,15 +345,10 @@ async def on_setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if message is None or chat is None or user is None:
         return
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
@@ -420,15 +381,10 @@ async def on_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if message is None or chat is None or user is None:
         return
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
@@ -475,15 +431,10 @@ async def on_checkup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if message is None or chat is None or user is None:
         return
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
@@ -515,15 +466,10 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if message is None or chat is None or user is None:
         return
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     if has_active_setup(deps.db, chat.id):
         try:
@@ -562,15 +508,10 @@ async def _reply_authorized_static(
     message = update.effective_message
     if chat is None or user is None or message is None:
         return
-    decision = authorize(
-        chat.id,
-        user.id,
-        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
-        sender_map=deps.settings.SENDER_MAP,
-    )
+    decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    sender = deps.identity.display_name(user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     text = he if looks_hebrew(message.text or "") else en
     log_outbound(chat_id=chat.id, source=source, text=text)
@@ -654,8 +595,6 @@ __all__ = [
     "HELP_TEXT_HE",
     "START_TEXT_EN",
     "START_TEXT_HE",
-    "AuthDecision",
-    "authorize",
     "build_application",
     "on_cancel",
     "on_checkup",
