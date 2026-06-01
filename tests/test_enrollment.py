@@ -30,7 +30,7 @@ from agent.identity import IdentityResolver
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
 from agent.stub_llm import StubLLMProvider
-from agent.telegram_bot import on_text_message
+from agent.telegram_bot import on_iam, on_lock, on_members, on_text_message
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
@@ -261,3 +261,81 @@ async def test_enrolled_caregiver_logs_normally_next_time(tmp_path: Path) -> Non
     assert deps.db.get_enrollment_state(GROUP, 555) is None
     event = deps.db.find_last_event("baby", "feed")
     assert event is not None and event.logged_by == "Mom"
+
+
+# --- commands: /members, /iam, /lock ---------------------------------------
+
+
+async def test_members_lists_enrolled_caregivers(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    deps.db.enroll_caregiver(GROUP, 111, display_name="Mom")
+    deps.db.enroll_caregiver(GROUP, 222, display_name="Dad")
+    update, ctx = _update_ctx(user_id=111, text="/members", deps=deps)
+    await on_members(update, ctx)
+    reply = update.effective_message.reply_text.call_args.args[0]
+    assert "Mom" in reply and "Dad" in reply
+
+
+async def test_members_silent_for_unknown_sender(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    update, ctx = _update_ctx(user_id=999, text="/members", deps=deps)
+    await on_members(update, ctx)
+    update.effective_message.reply_text.assert_not_called()
+
+
+async def test_iam_enrolls_new_user_when_open(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    update, ctx = _update_ctx(user_id=555, text="/iam Dad", deps=deps)
+    await on_iam(update, ctx)
+    assert "Dad" in update.effective_message.reply_text.call_args.args[0]
+    caregiver = deps.db.find_caregiver(GROUP, 555)
+    assert caregiver is not None and caregiver.display_name == "Dad"
+    assert caregiver.role == "father"
+
+
+async def test_iam_renames_existing_caregiver(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    deps.db.enroll_caregiver(GROUP, 555, display_name="Mom")
+    update, ctx = _update_ctx(user_id=555, text="/iam Mommy", deps=deps)
+    await on_iam(update, ctx)
+    caregiver = deps.db.find_caregiver(GROUP, 555)
+    assert caregiver is not None and caregiver.display_name == "Mommy"
+    assert deps.db.count_caregivers(GROUP) == 1  # renamed, not duplicated
+
+
+async def test_iam_without_name_shows_usage(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    update, ctx = _update_ctx(user_id=555, text="/iam", deps=deps)
+    await on_iam(update, ctx)
+    assert "call you" in update.effective_message.reply_text.call_args.args[0]
+    assert deps.db.find_caregiver(GROUP, 555) is None
+
+
+async def test_iam_rejects_new_user_in_strict_mode(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path, family=FamilyConfig(auto_enroll=False))
+    update, ctx = _update_ctx(user_id=555, text="/iam Dad", deps=deps)
+    await on_iam(update, ctx)
+    assert "closed" in update.effective_message.reply_text.call_args.args[0].lower()
+    assert deps.db.find_caregiver(GROUP, 555) is None
+
+
+async def test_lock_closes_then_unknown_is_rejected(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    deps.db.enroll_caregiver(GROUP, 111, display_name="Mom")
+    lock_update, lock_ctx = _update_ctx(user_id=111, text="/lock", deps=deps)
+    await on_lock(lock_update, lock_ctx)
+    assert "closed" in lock_update.effective_message.reply_text.call_args.args[0].lower()
+    assert deps.db.get_or_create_family(GROUP).enrollment_open is False
+    # A now-unknown sender is dropped silently (no enrollment offered).
+    txt_update, txt_ctx = _update_ctx(user_id=555, text="fed him 120ml", deps=deps)
+    await on_text_message(txt_update, txt_ctx)
+    txt_update.effective_message.reply_text.assert_not_called()
+
+
+async def test_lock_open_reopens_enrollment(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+    deps.db.enroll_caregiver(GROUP, 111, display_name="Mom")
+    deps.db.set_enrollment_open(GROUP, False)
+    update, ctx = _update_ctx(user_id=111, text="/lock open", deps=deps)
+    await on_lock(update, ctx)
+    assert deps.db.get_or_create_family(GROUP).enrollment_open is True

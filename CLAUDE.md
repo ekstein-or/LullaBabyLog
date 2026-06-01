@@ -31,9 +31,19 @@ security are first-class.
 - **Validate every tool argument** the LLM returns against a Pydantic
   model before use. Clamp ranges (no negative amounts, no future-dated
   events beyond now+5min). Treat all model output as untrusted.
-- **Authorization is a hard filter:** process messages ONLY from
-  `TELEGRAM_GROUP_ID` and senders in `SENDER_MAP`. Reject everything
-  else silently. This is a security boundary, not UX — test it.
+- **Authorization is a hard filter:** `TELEGRAM_GROUP_ID` is the hard
+  gate — process messages ONLY from that chat; reject everything from
+  any other chat silently. *Within* the authorized group, trust follows
+  group membership + conversational self-enrollment: an unknown sender
+  is asked their name and enrolled into the `caregivers` table (the
+  group *is* the ACL). `SENDER_MAP` is now optional/legacy — a permanent
+  allowlist that also seeds the DB on first run. Strict mode
+  (`[family].auto_enroll = false`, or `/lock` at runtime) reverts to
+  "only enrolled/seeded senders accepted, everyone else dropped
+  silently." This is a security boundary, not UX — the resolver lives in
+  `agent/identity.py` and gets failure-path tests. (This clause was
+  relaxed from a fixed `SENDER_MAP` allowlist with the owner's explicit
+  sign-off; see SECURITY.md and `docs/plans/FAMILY_ENROLLMENT_PLAN.md`.)
 - **Filesystem writes stay inside `VAULT_PATH`.** Derive note filenames
   from validated dates only, never from raw message or model text. No
   path traversal.
@@ -64,8 +74,10 @@ change per commit. Full command reference lives in
 
 - Telegram bot **privacy mode must be disabled** via @BotFather, or the
   bot never receives plain group messages. #1 setup failure.
-- Group chat IDs are **negative** integers; `SENDER_MAP` keys are
-  Telegram **numeric user IDs** (strings in JSON).
+- Group chat IDs are **negative** integers. `SENDER_MAP` (optional/
+  legacy) keys are Telegram **numeric user IDs** (strings in JSON);
+  caregivers normally self-enroll instead, so the usual path needs no
+  `SENDER_MAP` at all.
 - Store **absolute, tz-aware** timestamps. Pin timezone from `TZ`
   config — never trust the host clock's zone. Never store relative
   phrases.

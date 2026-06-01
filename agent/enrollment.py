@@ -64,11 +64,12 @@ def _is_cancel(text: str) -> bool:
     return lowered in _CANCEL_TOKENS or text.strip() in _CANCEL_TOKENS
 
 
-def _clean_name(text: str) -> str | None:
+def clean_display_name(text: str) -> str | None:
     """A safe display name from raw text, or ``None`` if there isn't one.
 
     Collapses whitespace (newlines included), strips control characters, and
     clamps to the configured maximum so a pasted paragraph can't become a name.
+    Shared by the ask-name step and the ``/iam`` command.
     """
     flattened = " ".join(text.split())
     cleaned = "".join(ch for ch in flattened if ch.isprintable()).strip()
@@ -134,7 +135,7 @@ def handle_enrollment_step(
     if _is_cancel(text):
         db.clear_enrollment_state(chat_id, user_id)
         return EnrollResult(reply=copy.cancelled, cancelled=True)
-    name = _clean_name(text)
+    name = clean_display_name(text)
     if name is None:
         # Empty/unusable — ask again without consuming the stash.
         return EnrollResult(reply=copy.ask_name)
@@ -160,6 +161,7 @@ def handle_enrollment_step(
 __all__ = [
     "STEP_AWAITING_NAME",
     "EnrollResult",
+    "clean_display_name",
     "handle_enrollment_step",
     "has_active_enrollment",
     "start_enrollment",

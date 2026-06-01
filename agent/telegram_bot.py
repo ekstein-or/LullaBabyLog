@@ -30,8 +30,14 @@ from telegram.ext import (
     filters,
 )
 
-from agent.enrollment import handle_enrollment_step, has_active_enrollment, start_enrollment
-from agent.identity import AuthDecision
+from agent.config import EnrollmentCopy
+from agent.enrollment import (
+    clean_display_name,
+    handle_enrollment_step,
+    has_active_enrollment,
+    start_enrollment,
+)
+from agent.identity import AuthDecision, infer_role
 from agent.lang import looks_hebrew
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
 from agent.pipeline import PipelineDeps, handle_message
@@ -137,6 +143,11 @@ def _log_unauthorized(deps: PipelineDeps, chat: Any, user: Any, decision: AuthDe
         chat.id,
         user.id,
     )
+
+
+def _enroll_copy(deps: PipelineDeps, text: str | None) -> EnrollmentCopy:
+    """Pick the enrollment copy block matching the message language."""
+    return deps.voice.enrollment.he if looks_hebrew(text or "") else deps.voice.enrollment.en
 
 
 def _chat_language(deps: PipelineDeps, chat_id: int) -> str:
@@ -364,6 +375,7 @@ HELP_TEXT_EN = (
     "Corrections: 'actually that was 100'.\n"
     "Profile: /setup to onboard the baby, /profile to view or change.\n"
     "/checkup [7|14|month] — a summary to bring to the pediatrician.\n"
+    "Caregivers: /members to list, /iam <name> to set yours, /lock to close sign-ups.\n"
     "I keep the log — I'm not medical advice."
 )
 HELP_TEXT_HE = (
@@ -383,6 +395,7 @@ HELP_TEXT_HE = (
     "תיקונים: 'בעצם זה היה 100'.\n"
     "פרופיל: /setup לאתחול, /profile לצפייה או שינוי.\n"
     "/checkup [7|14|month] — סיכום לקחת לרופא/ת הילדים.\n"
+    "מטפלים: /members לרשימה, /iam <שם> לקביעת השם שלך, /lock לסגירת הרשמות.\n"
     "אני שומר את היומן — לא ייעוץ רפואי."
 )
 START_TEXT_EN = (
@@ -616,6 +629,139 @@ async def on_whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("/whoami reply failed")
 
 
+async def on_members(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """List the caregivers enrolled on this log. Authorized caregivers only."""
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    if not deps.identity.authorize(chat.id, user.id).accepted:
+        return
+    gid = deps.identity.group_id
+    if gid is None:
+        return
+    sender = deps.identity.display_name(user.id)
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
+    copy = _enroll_copy(deps, message.text)
+    try:
+        caregivers = deps.db.list_caregivers(gid)
+    except Exception:
+        logger.exception("/members lookup failed")
+        return
+    if caregivers:
+        text = "\n".join([copy.members_header, *(f"• {c.display_name}" for c in caregivers)])
+    else:
+        text = copy.members_empty
+    log_outbound(chat_id=chat.id, source="members", text=text)
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("/members reply failed")
+
+
+async def on_lock(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Close (or, with ``open``, re-open) self-enrollment for the family.
+
+    A caregiver runs this once the family is set so new senders are rejected.
+    """
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    if not deps.identity.authorize(chat.id, user.id).accepted:
+        return
+    gid = deps.identity.group_id
+    if gid is None:
+        return
+    sender = deps.identity.display_name(user.id)
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
+    parts = (message.text or "").split()
+    reopen = len(parts) > 1 and parts[1].strip().lower() in ("open", "off", "unlock", "פתח")
+    copy = _enroll_copy(deps, message.text)
+    try:
+        deps.db.set_enrollment_open(gid, reopen)
+    except Exception:
+        logger.exception("/lock failed to update enrollment flag")
+        return
+    text = copy.unlocked if reopen else copy.locked
+    log_outbound(chat_id=chat.id, source="lock", text=text)
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("/lock reply failed")
+
+
+async def on_iam(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Set or correct your own caregiver name (and inferred role).
+
+    Works for an existing caregiver (rename) or, when the family is open, as a
+    direct way to enroll without the ask step: ``/iam Dad``. Gated by the group.
+    """
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    gid = deps.identity.group_id
+    if gid is None or chat.id != gid:
+        return  # hard gate: only the authorized group, dropped silently otherwise
+    copy = _enroll_copy(deps, message.text)
+    sender = deps.identity.display_name(user.id)
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
+    parts = (message.text or "").split(maxsplit=1)
+    name = clean_display_name(parts[1]) if len(parts) > 1 else None
+    try:
+        text = _apply_iam(deps, gid, user.id, name, copy)
+    except Exception:
+        logger.exception("/iam failed")
+        return
+    log_outbound(chat_id=chat.id, source="iam", text=text)
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("/iam reply failed")
+
+
+def _apply_iam(
+    deps: PipelineDeps, group_id: int, user_id: int, name: str | None, copy: EnrollmentCopy
+) -> str:
+    """Resolve the ``/iam`` outcome and return the reply text. No I/O on errors."""
+    if name is None:
+        return copy.iam_usage
+    already = (
+        deps.db.find_caregiver(group_id, user_id) is not None
+        or str(user_id) in deps.settings.SENDER_MAP
+    )
+    if already:
+        caregiver = deps.db.enroll_caregiver(
+            group_id, user_id, display_name=name, role=infer_role(name)
+        )
+        deps.db.clear_enrollment_state(group_id, user_id)
+        return copy.updated.format(name=caregiver.display_name)
+    family_cfg = deps.runtime.family
+    family_row = deps.db.get_or_create_family(group_id, name=family_cfg.family_name)
+    if not family_cfg.auto_enroll or not family_row.enrollment_open:
+        return copy.closed
+    if deps.db.count_caregivers(group_id) >= family_cfg.max_members:
+        return copy.family_full.format(max=family_cfg.max_members)
+    caregiver = deps.db.enroll_caregiver(
+        group_id, user_id, display_name=name, role=infer_role(name)
+    )
+    deps.db.clear_enrollment_state(group_id, user_id)
+    return copy.joined.format(name=caregiver.display_name)
+
+
 async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Global error handler.
 
@@ -643,6 +789,9 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app.add_handler(CommandHandler("profile", on_profile))
     app.add_handler(CommandHandler("checkup", on_checkup))
     app.add_handler(CommandHandler("cancel", on_cancel))
+    app.add_handler(CommandHandler("members", on_members))
+    app.add_handler(CommandHandler("iam", on_iam))
+    app.add_handler(CommandHandler("lock", on_lock))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
     # Voice notes are only handled when transcription is enabled in config.
     if deps.transcriber is not None:
@@ -668,6 +817,9 @@ __all__ = [
     "on_cancel",
     "on_checkup",
     "on_help",
+    "on_iam",
+    "on_lock",
+    "on_members",
     "on_profile",
     "on_setup",
     "on_start",
