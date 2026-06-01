@@ -108,8 +108,20 @@ cat '/tmp/lb-vault/Baby Log/2026-05-28.md'
 1. In Telegram, message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the **token**.
 2. **`/setprivacy` → select the bot → Disable.** Without this the bot never receives plain group messages. This is the single most common setup failure.
 3. Create the baby-log group, add yourself, your partner, and the bot.
-4. Start the bot once (next section). It logs the chat id of incoming messages — copy that negative number.
-5. Have each parent send one message; the bot logs each sender's numeric user id. Copy those into `SENDER_MAP`.
+4. Start the bot once (next section). It logs the chat id of incoming messages — copy that negative number into `TELEGRAM_GROUP_ID` and restart.
+
+That's it for identity — **caregivers enroll themselves.** The first time each
+parent posts in the group, the bot replies *"Hi! I don't know you yet — what
+should I call you?"*, stores the answer, and logs that first message under their
+name. No `/whoami`, no JSON, no restart. (`/whoami` still exists if you want to
+read your own ids.)
+
+- `/members` — list who's enrolled
+- `/iam <name>` — set or correct your own name (e.g. `/iam Dad`)
+- `/lock` — close sign-ups once the family is set (`/lock open` re-opens). Tune
+  `auto_enroll` / `max_members` / `family_name` under `[family]` in
+  `config/runtime.toml`; enrollment copy lives under `[enrollment]` in
+  `config/voice.toml`.
 
 ### 4. Configure
 ```bash
@@ -119,10 +131,15 @@ $EDITOR .env
 
 Required:
 - `TELEGRAM_BOT_TOKEN` — from BotFather
-- `TELEGRAM_GROUP_ID` — negative integer
-- `SENDER_MAP` — JSON, keyed by numeric Telegram user id
+- `TELEGRAM_GROUP_ID` — negative integer (the hard authorization gate)
 - `LLM_PROVIDER=claude` + `ANTHROPIC_API_KEY`, **or** `LLM_PROVIDER=ollama`
 - `TZ` — IANA timezone (default `Asia/Jerusalem`)
+
+Optional:
+- `SENDER_MAP` — legacy JSON allowlist keyed by numeric Telegram user id. No
+  longer needed (caregivers self-enroll), but if set it pre-seeds the caregiver
+  list and acts as a permanent allowlist — handy for a strict, no-enrollment
+  deployment (pair it with `[family].auto_enroll = false`).
 
 ### 5. Run
 
@@ -249,7 +266,7 @@ A pre-commit hook is included; install it with `uv run pre-commit install`.
 
 LullaBabyLog is open source and handles family health data; the threat model lives in [SECURITY.md](SECURITY.md). In short:
 
-1. **Authorization filter** — only `TELEGRAM_GROUP_ID` chat + `SENDER_MAP` senders are processed; everything else is dropped silently.
+1. **Authorization filter** — `TELEGRAM_GROUP_ID` is the hard gate: only that one group is processed, everything else dropped silently. Inside the group, trust follows membership + self-enrollment (the group is the ACL); identity binds to the Telegram `user_id`. Enrollment is lockable (`/lock`), every join is announced, and a `max_members` cap bounds the roster. `SENDER_MAP` (optional/legacy) is a permanent allowlist that also seeds the DB.
 2. **LLM output is untrusted** — Pydantic models enforce enums, ranges, and a +5-minute future-ts clamp on both `log_event` and `edit_last`.
 3. **SQL parameterized everywhere**; column names that change at runtime come from a literal whitelist.
 4. **Filesystem confinement** — Obsidian note paths derive only from a validated `date` object, resolved into a confined Baby Log root.

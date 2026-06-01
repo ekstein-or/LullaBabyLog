@@ -21,7 +21,7 @@ import pytest
 from pydantic import SecretStr
 
 from agent.clock import FrozenClock
-from agent.config import Settings
+from agent.config import FamilyConfig, Settings, load_runtime
 from agent.db import Database
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
@@ -64,7 +64,14 @@ def harness(tmp_path: Path) -> Harness:
     obsidian = ObsidianWriter(tmp_path / "vault", TZ)
     stub = StubLLMProvider(clock=clock, tz=TZ)
     settings = _settings(tmp_path)
-    deps = PipelineDeps(llm=stub, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=TZ)
+    # Strict deployment (auto_enroll=false): the SENDER_MAP allowlist is the
+    # whole roster and an unknown stranger in the group is rejected silently —
+    # the pre-enrollment guarantee this battery verifies. (The open-enrollment
+    # path is covered in test_enrollment.py.)
+    runtime = load_runtime().model_copy(update={"family": FamilyConfig(auto_enroll=False)})
+    deps = PipelineDeps(
+        llm=stub, db=db, obsidian=obsidian, settings=settings, clock=clock, tz=TZ, runtime=runtime
+    )
     return Harness(deps=deps, clock=clock, vault=tmp_path / "vault")
 
 

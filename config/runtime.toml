@@ -92,3 +92,32 @@ whispercpp_model = "~/.cache/lullabot-whisper/ivrit-large-v3-turbo.bin"
 
 max_duration_seconds = 120
 max_file_bytes = 10000000
+
+# ---- Family / self-enrollment -------------------------------------------
+#
+# Caregivers self-enroll into a family-aware DB instead of a hand-edited
+# SENDER_MAP. When an unknown person posts in the authorized group, the bot
+# asks their name, stores it, and replays their first message so nothing is
+# lost. On first run, any legacy SENDER_MAP entries seed the caregivers table.
+# TELEGRAM_GROUP_ID remains the hard gate — only that group is ever processed.
+# See agent/identity.py and agent/enrollment.py.
+
+[family]
+# When true, an unknown sender in the authorized group is offered
+# conversational self-enrollment. Set false for a strict allowlist: only
+# already-enrolled / SENDER_MAP caregivers are accepted, everyone else is
+# dropped silently (the pre-enrollment behaviour). Lockable at runtime with
+# /lock without editing this file.
+auto_enroll = true
+
+# Hard cap on caregivers per family; enrollment past this is refused.
+max_members = 8
+
+# Optional display name for the family (e.g. "The Cohen family"). Unset by
+# default.
+# family_name = "The Cohen family"
+
+# An unknown sender's stashed first message expires after this many minutes if
+# they never reply with a name, so a one-off stranger doesn't leave a dangling
+# pending enrollment.
+stash_ttl_minutes = 60

@@ -20,8 +20,21 @@ publishing details. We will credit you in the changelog if you'd like.
 
 LullaBabyLog is a single-process local Telegram bot. The headline guarantees:
 
-- Only messages from `TELEGRAM_GROUP_ID` whose sender is in `SENDER_MAP`
-  are processed; everything else is dropped silently.
+- `TELEGRAM_GROUP_ID` is the hard gate: only messages from that one
+  configured group are ever processed; anything from any other chat is
+  dropped silently. Within that group, trust follows **group membership
+  plus conversational self-enrollment** — an unknown sender is asked
+  their name, recorded in the `caregivers` table, and attributed from
+  then on. The Telegram group *is* the access-control list: you already
+  curate who is in it, and identity binds to the non-spoofable Telegram
+  `user_id` (the self-declared display name is a low-stakes label).
+  Mitigations: enrollment is lockable (`/lock`, or `[family].auto_enroll
+  = false` for a permanently strict allowlist), every join is announced
+  in the group so existing members notice an unexpected one, and a
+  `[family].max_members` cap bounds the roster. `SENDER_MAP` is now
+  optional/legacy: a permanent allowlist that also seeds the DB on first
+  run, so existing deploys keep working unchanged. The decision and its
+  trade-offs are recorded in `docs/plans/FAMILY_ENROLLMENT_PLAN.md`.
 - LLM tool arguments are validated through Pydantic models with range
   and enum checks (and a +5-minute future-ts clamp) before any DB or
   filesystem write.

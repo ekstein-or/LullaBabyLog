@@ -325,6 +325,52 @@ class VoiceInputCopy(BaseModel):
     too_long_he: str = "ההקלטה קצת ארוכה לי — אפשר קצרה יותר, או לכתוב?"
 
 
+class EnrollmentCopy(BaseModel):
+    """Per-language copy for conversational self-enrollment (agent/enrollment.py).
+
+    ``{name}`` is filled with the caregiver's self-declared name and ``{max}``
+    with the configured ``max_members``. Defaulted so a voice.toml without an
+    ``[enrollment]`` block still loads.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ask_name: str = "Hi! I don't know you yet 👋 — what should I call you? (Mom, Dad, or a name)"
+    joined: str = "👋 {name} joined the log — welcome!"
+    updated: str = "Got it — I'll call you {name} from now on."
+    family_full: str = (
+        "This log already has {max} caregivers — that's the limit. Ask one of them to free a spot."
+    )
+    closed: str = "Sign-ups are closed here right now. Ask an existing caregiver to add you."
+    cancelled: str = "No problem — say hi again whenever you're ready."
+    iam_usage: str = "Tell me what to call you, e.g. /iam Dad"
+    locked: str = "🔒 Sign-ups are now closed — only current caregivers can log."
+    unlocked: str = "🔓 Sign-ups are open again — new caregivers can say hi to join."
+    members_header: str = "Caregivers on this log:"
+    members_empty: str = "No caregivers enrolled yet — say hi to join."
+
+
+class EnrollmentByLang(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    en: EnrollmentCopy = Field(default_factory=EnrollmentCopy)
+    he: EnrollmentCopy = Field(
+        default_factory=lambda: EnrollmentCopy(
+            ask_name="היי! אני עוד לא מכירה אותך 👋 — איך לקרוא לך? (אמא, אבא, או שם)",
+            joined="👋 {name} הצטרף/ה ליומן — ברוכים הבאים!",
+            updated="קיבלתי — אקרא לך {name} מעכשיו.",
+            family_full=("ביומן הזה כבר יש {max} מטפלים — זו המכסה. בקשו מאחד מהם לפנות מקום."),
+            closed="ההרשמה כאן סגורה כרגע. בקשו ממטפל/ת קיים/ת להוסיף אתכם.",
+            cancelled="אין בעיה — תגידו שלום מתי שתרצו.",
+            iam_usage="כתבו לי איך לקרוא לכם, למשל /iam אבא",
+            locked="🔒 ההרשמה נסגרה — רק המטפלים הנוכחיים יכולים לתעד.",
+            unlocked="🔓 ההרשמה נפתחה מחדש — מטפלים חדשים יכולים לומר שלום ולהצטרף.",
+            members_header="המטפלים ביומן הזה:",
+            members_empty="אין עדיין מטפלים רשומים — תגידו שלום כדי להצטרף.",
+        )
+    )
+
+
 class VoiceConfig(BaseModel):
     """Persona, never-do rules, few-shot exchanges, and confirmation seeds."""
 
@@ -346,6 +392,7 @@ class VoiceConfig(BaseModel):
     profile_view: ProfileViewByLang
     checkup: CheckupByLang = Field(default_factory=CheckupByLang)
     voice_input: VoiceInputCopy = Field(default_factory=VoiceInputCopy)
+    enrollment: EnrollmentByLang = Field(default_factory=EnrollmentByLang)
 
     @field_validator("version")
     @classmethod
@@ -434,6 +481,25 @@ class TranscriptionConfig(BaseModel):
     max_file_bytes: int = Field(default=10_000_000, gt=0)
 
 
+class FamilyConfig(BaseModel):
+    """Self-enrollment policy for the caregivers DB (see agent/identity.py).
+
+    Mechanism in code, policy here: ``auto_enroll`` is the master switch for
+    conversational self-enrollment, ``max_members`` bounds the roster, and the
+    stash holding an unknown sender's first message expires after
+    ``stash_ttl_minutes``. With ``auto_enroll = false`` the bot reverts to a
+    strict allowlist (only seeded/enrolled caregivers accepted) — the
+    pre-enrollment behaviour.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    auto_enroll: bool = True
+    max_members: int = Field(default=8, gt=0, le=64)
+    family_name: str | None = None
+    stash_ttl_minutes: int = Field(default=60, gt=0, le=1440)
+
+
 class RuntimeConfig(BaseModel):
     """Pipeline/orchestration knobs that do not affect the bot's voice."""
 
@@ -449,6 +515,7 @@ class RuntimeConfig(BaseModel):
         default_factory=lambda: ProactiveConfig(silence_hours=12, dedup_hours=18)
     )
     transcription: TranscriptionConfig = Field(default_factory=TranscriptionConfig)
+    family: FamilyConfig = Field(default_factory=FamilyConfig)
 
 
 class ValidationConfig(BaseModel):

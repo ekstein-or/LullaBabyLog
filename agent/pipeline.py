@@ -30,6 +30,7 @@ from agent.config import (
     load_voice,
 )
 from agent.db import Database
+from agent.identity import IdentityResolver
 from agent.lang import looks_hebrew
 from agent.llm import LLMError, LLMProvider, LLMResponse, ToolCall
 from agent.obsidian import ObsidianWriter
@@ -53,10 +54,22 @@ class PipelineDeps:
     insights: InsightsConfig = field(default_factory=load_insights)
     # Voice-note transcriber; None when transcription is disabled in config.
     transcriber: Transcriber | None = None
+    # Caregiver identity resolver. Built lazily from db/settings/runtime on
+    # first access so the ~dozen construction sites don't all have to wire it;
+    # inject explicitly (``_identity=``) only when a test needs a custom one.
+    _identity: IdentityResolver | None = None
     # PRD §2 mandates serial per-chat processing. A per-chat asyncio lock
     # prevents two concurrent caregivers from racing the read-modify-write
     # on the daily Obsidian note (and silently dropping an event).
     _chat_locks: dict[int, asyncio.Lock] = field(default_factory=dict)
+
+    @property
+    def identity(self) -> IdentityResolver:
+        if self._identity is None:
+            self._identity = IdentityResolver(
+                db=self.db, settings=self.settings, family=self.runtime.family
+            )
+        return self._identity
 
     def chat_lock(self, chat_id: int) -> asyncio.Lock:
         lock = self._chat_locks.get(chat_id)
@@ -75,7 +88,7 @@ async def handle_message(*, chat_id: int, user_id: int, text: str, deps: Pipelin
 
 
 async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: PipelineDeps) -> str:
-    logged_by = deps.settings.SENDER_MAP.get(str(user_id), "Caregiver")
+    logged_by = deps.identity.display_name(user_id)
     now_local = deps.clock.now().astimezone(deps.tz)
     profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
     reply_language: ReplyLanguage = "he" if looks_hebrew(text) else "en"

@@ -18,9 +18,13 @@ from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
 from agent.models import (
+    CAREGIVER_ROLES,
     EDITABLE_FIELDS,
     BabyProfile,
+    Caregiver,
+    CaregiverRole,
     EventType,
+    Family,
     LogEventArgs,
     StoredEvent,
 )
@@ -116,6 +120,38 @@ CREATE TABLE IF NOT EXISTS nudge_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_nudge_chat_ts ON nudge_log(chat_id, sent_at);
+
+CREATE TABLE IF NOT EXISTS family (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    name              TEXT,
+    telegram_group_id INTEGER NOT NULL UNIQUE,
+    enrollment_open   INTEGER NOT NULL DEFAULT 1,
+    created_at        TEXT    NOT NULL,
+    updated_at        TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS caregivers (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id        INTEGER NOT NULL REFERENCES family(id),
+    telegram_user_id INTEGER NOT NULL,
+    display_name     TEXT    NOT NULL,
+    role             TEXT,
+    enrolled_at      TEXT    NOT NULL,
+    status           TEXT    NOT NULL DEFAULT 'active',
+    UNIQUE (family_id, telegram_user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_caregivers_lookup
+    ON caregivers(family_id, telegram_user_id);
+
+CREATE TABLE IF NOT EXISTS enrollment_state (
+    chat_id      INTEGER NOT NULL,
+    user_id      INTEGER NOT NULL,
+    step         TEXT    NOT NULL,
+    pending_text TEXT,
+    updated_at   TEXT    NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
 """
 
 # Whitelisted columns the LLM tool layer is allowed to set on a profile.
@@ -165,6 +201,13 @@ ONBOARDING_PENDING_COLUMNS: frozenset[str] = frozenset(
         "pending_baby_key",
     }
 )
+
+# Allowed enrollment-state step tokens and the columns the stash may carry.
+# Same whitelist-before-SQL discipline as onboarding: column names are only
+# ever these literals, values are always bound parameters.
+ENROLLMENT_STEPS: frozenset[str] = frozenset({"awaiting_name"})
+
+ENROLLMENT_PENDING_COLUMNS: frozenset[str] = frozenset({"pending_text"})
 
 
 class Database:
@@ -586,6 +629,172 @@ class Database:
                 (chat_id, baby_key),
             )
 
+    # --- family & caregivers ---------------------------------------------
+
+    def get_or_create_family(self, group_id: int, *, name: str | None = None) -> Family:
+        """Return the family row for ``group_id``, creating it lazily if absent.
+
+        One family per running instance in practice (the configured group). A
+        passed ``name`` is only applied when the row is first created.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM family WHERE telegram_group_id = ?", (group_id,)
+        ).fetchone()
+        if row is None:
+            now_iso = self._clock.now().isoformat()
+            with self._conn:
+                cur = self._conn.execute(
+                    "INSERT INTO family (name, telegram_group_id, enrollment_open, "
+                    "created_at, updated_at) VALUES (?, ?, 1, ?, ?)",
+                    (name, group_id, now_iso, now_iso),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM family WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+        assert row is not None
+        return _row_to_family(row)
+
+    def find_caregiver(self, group_id: int, user_id: int) -> Caregiver | None:
+        """Active caregiver for ``user_id`` in the family owning ``group_id``."""
+        row = self._conn.execute(
+            "SELECT c.* FROM caregivers c JOIN family f ON c.family_id = f.id "
+            "WHERE f.telegram_group_id = ? AND c.telegram_user_id = ? AND c.status = 'active'",
+            (group_id, user_id),
+        ).fetchone()
+        return _row_to_caregiver(row) if row else None
+
+    def list_caregivers(self, group_id: int) -> list[Caregiver]:
+        """Active caregivers for the family owning ``group_id``, oldest first."""
+        rows = self._conn.execute(
+            "SELECT c.* FROM caregivers c JOIN family f ON c.family_id = f.id "
+            "WHERE f.telegram_group_id = ? AND c.status = 'active' ORDER BY c.id ASC",
+            (group_id,),
+        ).fetchall()
+        return [_row_to_caregiver(r) for r in rows]
+
+    def count_caregivers(self, group_id: int) -> int:
+        """Number of active caregivers in the family owning ``group_id``."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM caregivers cg JOIN family f ON cg.family_id = f.id "
+            "WHERE f.telegram_group_id = ? AND cg.status = 'active'",
+            (group_id,),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def enroll_caregiver(
+        self,
+        group_id: int,
+        user_id: int,
+        *,
+        display_name: str,
+        role: CaregiverRole | None = None,
+    ) -> Caregiver:
+        """Insert (or reactivate/rename) a caregiver. ``role`` is whitelisted.
+
+        Idempotent on ``(family, telegram_user_id)``: a returning caregiver is
+        reactivated and renamed rather than duplicated. ``display_name`` and
+        ``role`` are values bound as parameters; ``role`` is checked against the
+        :data:`agent.models.CAREGIVER_ROLES` whitelist before any write.
+        """
+        cleaned = display_name.strip()
+        if not cleaned:
+            raise ValueError("caregiver display_name must be non-empty.")
+        if role is not None and role not in CAREGIVER_ROLES:
+            raise ValueError(f"unknown caregiver role: {role!r}")
+        family = self.get_or_create_family(group_id)
+        now_iso = self._clock.now().isoformat()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO caregivers "
+                "(family_id, telegram_user_id, display_name, role, enrolled_at, status) "
+                "VALUES (?, ?, ?, ?, ?, 'active') "
+                "ON CONFLICT(family_id, telegram_user_id) DO UPDATE SET "
+                "display_name = excluded.display_name, role = excluded.role, status = 'active'",
+                (family.id, user_id, cleaned, role, now_iso),
+            )
+        caregiver = self.find_caregiver(group_id, user_id)
+        if caregiver is None:
+            raise RuntimeError("enroll_caregiver did not persist a caregiver row")
+        return caregiver
+
+    def set_enrollment_open(self, group_id: int, is_open: bool) -> Family:
+        """Open or close self-enrollment for the family (backs ``/lock``)."""
+        family = self.get_or_create_family(group_id)
+        now_iso = self._clock.now().isoformat()
+        with self._conn:
+            self._conn.execute(
+                "UPDATE family SET enrollment_open = ?, updated_at = ? WHERE id = ?",
+                (1 if is_open else 0, now_iso, family.id),
+            )
+        return self.get_or_create_family(group_id)
+
+    # --- enrollment state (stash → ask → replay) --------------------------
+
+    def get_enrollment_state(self, chat_id: int, user_id: int) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM enrollment_state WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def upsert_enrollment_state(
+        self,
+        chat_id: int,
+        user_id: int,
+        *,
+        step: str,
+        pending: dict[str, Any] | None = None,
+    ) -> None:
+        """Insert or update the per-(chat, user) enrollment row.
+
+        ``step`` must be in :data:`ENROLLMENT_STEPS`; ``pending`` keys must be in
+        :data:`ENROLLMENT_PENDING_COLUMNS`. Both are whitelisted before any SQL
+        is built — column names never come from the caller. Mirrors
+        ``upsert_onboarding_state``.
+        """
+        if step not in ENROLLMENT_STEPS:
+            raise ValueError(f"unknown enrollment step: {step!r}")
+        pending = pending or {}
+        unknown = set(pending) - ENROLLMENT_PENDING_COLUMNS
+        if unknown:
+            raise ValueError(f"refusing to set unknown pending cols: {sorted(unknown)}")
+        now_iso = self._clock.now().isoformat()
+        existing = self.get_enrollment_state(chat_id, user_id)
+        with self._conn:
+            if existing is None:
+                cols = ["chat_id", "user_id", "step", *pending.keys(), "updated_at"]
+                placeholders = ",".join("?" for _ in cols)
+                # cols come from whitelist literals; values are bound.
+                self._conn.execute(
+                    f"INSERT INTO enrollment_state ({','.join(cols)}) "  # noqa: S608  # nosec B608
+                    f"VALUES ({placeholders})",
+                    [chat_id, user_id, step, *pending.values(), now_iso],
+                )
+            else:
+                set_clauses = ["step = ?"]
+                values: list[Any] = [step]
+                for col, value in pending.items():
+                    set_clauses.append(f"{col} = ?")
+                    values.append(value)
+                set_clauses.append("updated_at = ?")
+                values.append(now_iso)
+                values.extend([chat_id, user_id])
+                self._conn.execute(
+                    "UPDATE enrollment_state SET "  # noqa: S608  # nosec B608
+                    + ", ".join(set_clauses)
+                    + " WHERE chat_id = ? AND user_id = ?",
+                    values,
+                )
+
+    def clear_enrollment_state(self, chat_id: int, user_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM enrollment_state WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            )
+
     # --- proactive state --------------------------------------------------
 
     def get_proactive_sent_at(self, chat_id: int, slot: str) -> datetime | None:
@@ -708,6 +917,29 @@ def _row_to_profile(row: sqlite3.Row) -> BabyProfile:
         setup_complete_at=setup_at,
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
+    )
+
+
+def _row_to_family(row: sqlite3.Row) -> Family:
+    return Family(
+        id=row["id"],
+        name=row["name"],
+        telegram_group_id=row["telegram_group_id"],
+        enrollment_open=bool(row["enrollment_open"]),
+        created_at=datetime.fromisoformat(row["created_at"]),
+        updated_at=datetime.fromisoformat(row["updated_at"]),
+    )
+
+
+def _row_to_caregiver(row: sqlite3.Row) -> Caregiver:
+    return Caregiver(
+        id=row["id"],
+        family_id=row["family_id"],
+        telegram_user_id=row["telegram_user_id"],
+        display_name=row["display_name"],
+        role=row["role"],
+        enrolled_at=datetime.fromisoformat(row["enrolled_at"]),
+        status=row["status"],
     )
 
 
