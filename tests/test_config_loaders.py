@@ -15,9 +15,11 @@ import pytest
 
 from agent.config import (
     CONFIG_DIR_ENV,
+    InsightsConfig,
     RuntimeConfig,
     ValidationConfig,
     VoiceConfig,
+    load_insights,
     load_runtime,
     load_validation,
     load_voice,
@@ -33,19 +35,11 @@ def _voice_examples_block() -> str:
     parts: list[str] = []
     for i in range(10):
         parts.append(
-            "[[examples]]\n"
-            'lang = "en"\n'
-            f'context = "en{i}"\n'
-            f'user = "u{i}"\n'
-            f'assistant = "a{i}"\n'
+            f'[[examples]]\nlang = "en"\ncontext = "en{i}"\nuser = "u{i}"\nassistant = "a{i}"\n'
         )
     for i in range(10):
         parts.append(
-            "[[examples]]\n"
-            'lang = "he"\n'
-            f'context = "he{i}"\n'
-            f'user = "ש{i}"\n'
-            f'assistant = "ב{i}"\n'
+            f'[[examples]]\nlang = "he"\ncontext = "he{i}"\nuser = "ש{i}"\nassistant = "ב{i}"\n'
         )
     return "\n".join(parts)
 
@@ -58,7 +52,8 @@ _SYSTEM_TMPL_LINE = (
     '"'
 )
 
-_GOOD_VOICE = """\
+_GOOD_VOICE = (
+    """\
 version = "2.4"
 error_reply = "x"
 turn_reminder = "x"
@@ -66,7 +61,9 @@ prompt_cache = true
 persona = "p"
 never_do = ["a", "b", "c"]
 time_calibration = "t"
-""" + _SYSTEM_TMPL_LINE + """
+"""
+    + _SYSTEM_TMPL_LINE
+    + """
 
 [emoji]
 status = ["✓"]
@@ -82,7 +79,9 @@ diaper = "🧷"
 weight = "⚖️"
 note = "📝"
 
-""" + _voice_examples_block() + """
+"""
+    + _voice_examples_block()
+    + """
 [confirmation_templates]
 feed_with_amount = "x"
 feed_food_only = "x"
@@ -153,6 +152,7 @@ label_dob = "x"
 label_weight = "x"
 label_height = "x"
 """
+)
 
 _GOOD_RUNTIME = """\
 reply_max_tokens = 80
@@ -194,12 +194,55 @@ min_baby_dob = "2018-01-01"
 """
 
 
+_GOOD_INSIGHTS = """\
+version = "1.0"
+
+[wake_windows]
+enabled = true
+buckets = [
+  { max_weeks = 4, low_min = 30, high_min = 60 },
+  { max_weeks = 9999, low_min = 150, high_min = 270 },
+]
+
+[predictions]
+enabled = true
+feed_interval_lookback = 6
+
+[hydration]
+enabled = true
+target_wet_per_day = 6
+low_wet_floor = 3
+
+[disclaimer]
+verify_en = "v"
+verify_he = "בדיקה"
+low_hydration_en = "l"
+low_hydration_he = "נמוך"
+
+[nudges]
+enabled = false
+quiet_start = "22:00"
+quiet_end = "07:00"
+max_per_day = 4
+min_gap_minutes = 90
+
+[[nudges.rules]]
+name = "hydration"
+enabled = false
+metric = "hours_since_wet_diaper"
+threshold_hours = 6.0
+copy_en = "c"
+copy_he = "תזכורת"
+"""
+
+
 @pytest.fixture
 def cfg_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(CONFIG_DIR_ENV, str(tmp_path))
     _seed(tmp_path, "voice.toml", _GOOD_VOICE)
     _seed(tmp_path, "runtime.toml", _GOOD_RUNTIME)
     _seed(tmp_path, "validation.toml", _GOOD_VALIDATION)
+    _seed(tmp_path, "insights.toml", _GOOD_INSIGHTS)
     return tmp_path
 
 
@@ -207,6 +250,36 @@ def test_loaders_return_typed_models(cfg_dir: Path) -> None:
     assert isinstance(load_voice(), VoiceConfig)
     assert isinstance(load_runtime(), RuntimeConfig)
     assert isinstance(load_validation(), ValidationConfig)
+    assert isinstance(load_insights(), InsightsConfig)
+
+
+def test_insights_active_rules_respects_master_switch(cfg_dir: Path) -> None:
+    # Master switch off → no active rules even if a rule is enabled.
+    enabled_rule = _GOOD_INSIGHTS.replace(
+        'name = "hydration"\nenabled = false', 'name = "hydration"\nenabled = true'
+    )
+    _seed(cfg_dir, "insights.toml", enabled_rule)
+    assert load_insights().nudges.active_rules == []
+    # Master switch on + rule on → one active rule.
+    both_on = enabled_rule.replace("[nudges]\nenabled = false", "[nudges]\nenabled = true")
+    _seed(cfg_dir, "insights.toml", both_on)
+    active = load_insights().nudges.active_rules
+    assert len(active) == 1
+    assert active[0].name == "hydration"
+
+
+def test_insights_rejects_unordered_wake_windows(cfg_dir: Path) -> None:
+    bad = _GOOD_INSIGHTS.replace("max_weeks = 9999,", "max_weeks = 2,")
+    _seed(cfg_dir, "insights.toml", bad)
+    with pytest.raises(ValueError, match="ascending max_weeks"):
+        load_insights()
+
+
+def test_insights_rejects_bad_quiet_time(cfg_dir: Path) -> None:
+    bad = _GOOD_INSIGHTS.replace('quiet_start = "22:00"', 'quiet_start = "25:00"')
+    _seed(cfg_dir, "insights.toml", bad)
+    with pytest.raises(ValueError, match="HH:MM"):
+        load_insights()
 
 
 def test_load_voice_rejects_unsupported_version(cfg_dir: Path) -> None:

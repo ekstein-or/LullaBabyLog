@@ -7,7 +7,7 @@ records whether it was called and what it received.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from agent.clock import FrozenClock
 from agent.config import Settings
 from agent.db import Database
+from agent.models import LogEventArgs
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
 from agent.stub_llm import StubLLMProvider
@@ -28,6 +29,7 @@ from agent.telegram_bot import (
     START_TEXT_EN,
     START_TEXT_HE,
     authorize,
+    on_checkup,
     on_help,
     on_start,
     on_text_message,
@@ -314,9 +316,7 @@ async def test_conversation_log_marks_silence_explicitly(
 async def test_conversation_log_captures_help_command(
     deps: PipelineDeps, caplog: pytest.LogCaptureFixture
 ) -> None:
-    update, ctx = _make_update_ctx(
-        chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps
-    )
+    update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps)
     with caplog.at_level("INFO", logger="agent.conversation"):
         await on_help(update, ctx)
     assert "in: /help" in caplog.text
@@ -349,3 +349,35 @@ async def test_conversation_log_does_not_leak_bot_token(
     with caplog.at_level("INFO", logger="agent.conversation"):
         await on_text_message(update, ctx)
     assert "CONV_DO_NOT_LEAK" not in caplog.text
+
+
+# --- /checkup --------------------------------------------------------------
+
+
+async def test_checkup_replies_and_writes_note(deps: PipelineDeps, tmp_path: Path) -> None:
+    # Log a feed today so the summary has content.
+    deps.db.insert_event(
+        baby="baby",
+        logged_by="Mom",
+        args=LogEventArgs.model_validate(
+            {"type": "feed", "ts": (NOW - timedelta(hours=1)).isoformat(), "amount_ml": 120},
+            context={"now": NOW},
+        ),
+    )
+    update, ctx = _make_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, text="/checkup 7", deps=deps
+    )
+    await on_checkup(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once()
+    sent = update.effective_message.reply_text.call_args.args[0]
+    assert "Checkup summary" in sent
+    assert "120" in sent
+    # A note was written into the vault.
+    notes = list((tmp_path / "vault" / "Baby Log").glob("Checkup *.md"))
+    assert len(notes) == 1
+
+
+async def test_checkup_rejected_for_unauthorized(deps: PipelineDeps) -> None:
+    update, ctx = _make_update_ctx(chat_id=999, user_id=22222222, text="/checkup", deps=deps)
+    await on_checkup(update, ctx)
+    update.effective_message.reply_text.assert_not_awaited()

@@ -163,6 +163,13 @@ class ObsidianWriter:
             lines.append(f"- **Setup completed**: {local.strftime('%Y-%m-%d %H:%M')}")
         return lines
 
+    def write_checkup(self, content: str, start: date, end: date) -> Path:
+        """Persist a checkup summary as a note; filename from validated dates."""
+        filename = f"Checkup {start.isoformat()}_{end.isoformat()}.md"
+        path = self._safe_meta_path(filename)
+        _atomic_write(path, content if content.endswith("\n") else content + "\n")
+        return path
+
     def _safe_profile_path(self) -> Path:
         return self._safe_meta_path("Profile.md")
 

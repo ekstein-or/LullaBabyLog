@@ -108,6 +108,14 @@ CREATE TABLE IF NOT EXISTS proactive_state (
     sent_at   TEXT    NOT NULL,
     PRIMARY KEY (chat_id, slot)
 );
+
+CREATE TABLE IF NOT EXISTS nudge_log (
+    chat_id INTEGER NOT NULL,
+    rule    TEXT    NOT NULL,
+    sent_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_nudge_chat_ts ON nudge_log(chat_id, sent_at);
 """
 
 # Whitelisted columns the LLM tool layer is allowed to set on a profile.
@@ -294,6 +302,18 @@ class Database:
         ).fetchall()
         return [_row_to_event(r) for r in rows]
 
+    def events_in_range(self, baby: str, start: datetime, end: datetime) -> list[StoredEvent]:
+        """All events in ``[start, end)`` ordered by ts ascending.
+
+        Used by the checkup summary to pair sleep blocks across day boundaries
+        (an overnight sleep_start/sleep_end straddling midnight).
+        """
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE baby = ? AND ts >= ? AND ts < ? ORDER BY ts, id",
+            (baby, start.isoformat(), end.isoformat()),
+        ).fetchall()
+        return [_row_to_event(r) for r in rows]
+
     def feed_total_ml(self, baby: str, day: date, tz: ZoneInfo) -> float:
         start, end = _day_bounds(day, tz)
         row = self._conn.execute(
@@ -316,6 +336,50 @@ class Database:
         if last is None:
             return None
         return self._clock.now() - last.ts
+
+    def recent_events(self, baby: str, type_: EventType, limit: int) -> list[StoredEvent]:
+        """The ``limit`` most recent events of ``type_``, newest first.
+
+        Used by the insights engine to average recent intervals (e.g. typical
+        gap between feeds). ``limit`` is clamped to a sane ceiling so a bad
+        caller can never ask for an unbounded scan.
+        """
+        capped = max(0, min(limit, 200))
+        if capped == 0:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE baby = ? AND type = ? ORDER BY ts DESC, id DESC LIMIT ?",
+            (baby, type_, capped),
+        ).fetchall()
+        return [_row_to_event(r) for r in rows]
+
+    def count_wet_diapers(self, baby: str, start: datetime, end: datetime) -> int:
+        """Count diapers indicating urine (``wet`` or ``both``) in ``[start, end)``.
+
+        Wet-diaper count is the hydration proxy surfaced by the insights
+        engine. ``both`` counts because it includes urine.
+        """
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM events "
+            "WHERE baby = ? AND type = 'diaper' AND diaper IN ('wet', 'both') "
+            "AND ts >= ? AND ts < ?",
+            (baby, start.isoformat(), end.isoformat()),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def count_diapers(self, baby: str, start: datetime, end: datetime) -> int:
+        """Count all diaper events (any kind) in ``[start, end)``.
+
+        Used by the insights engine to tell "no diapers logged" apart from
+        "low hydration" — a zero wet-count means nothing only if diapers were
+        actually being logged.
+        """
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM events "
+            "WHERE baby = ? AND type = 'diaper' AND ts >= ? AND ts < ?",
+            (baby, start.isoformat(), end.isoformat()),
+        ).fetchone()
+        return int(row["c"]) if row else 0
 
     def sleep_duration(self, baby: str, day: date, tz: ZoneInfo) -> timedelta:
         events = self.daily_summary(baby, day, tz)
@@ -452,9 +516,7 @@ class Database:
 
     def list_baby_profiles(self) -> list[BabyProfile]:
         """All profile rows, ordered by id. Used to detect twin setups."""
-        rows = self._conn.execute(
-            "SELECT * FROM baby_profiles ORDER BY id ASC"
-        ).fetchall()
+        rows = self._conn.execute("SELECT * FROM baby_profiles ORDER BY id ASC").fetchall()
         return [_row_to_profile(r) for r in rows]
 
     # --- onboarding state -------------------------------------------------
@@ -545,6 +607,50 @@ class Database:
                 "ON CONFLICT(chat_id, slot) DO UPDATE SET sent_at = excluded.sent_at",
                 (chat_id, slot, when.isoformat()),
             )
+
+    # --- nudge log --------------------------------------------------------
+
+    def record_nudge(self, chat_id: int, rule: str, when: datetime) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO nudge_log (chat_id, rule, sent_at) VALUES (?, ?, ?)",
+                (chat_id, rule, when.isoformat()),
+            )
+
+    def count_nudges_since(self, chat_id: int, since: datetime) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM nudge_log WHERE chat_id = ? AND sent_at >= ?",
+            (chat_id, since.isoformat()),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def last_nudge_at(self, chat_id: int, rule: str | None = None) -> datetime | None:
+        """Most recent nudge time for the chat, optionally filtered to one rule."""
+        if rule is None:
+            row = self._conn.execute(
+                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE chat_id = ?",
+                (chat_id,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE chat_id = ? AND rule = ?",
+                (chat_id, rule),
+            ).fetchone()
+        if row is None or not row["ts"]:
+            return None
+        try:
+            return datetime.fromisoformat(row["ts"])
+        except ValueError:
+            return None
+
+    def find_last_wet_diaper(self, baby: str) -> StoredEvent | None:
+        """Most recent diaper indicating urine (``wet`` or ``both``)."""
+        row = self._conn.execute(
+            "SELECT * FROM events WHERE baby = ? AND type = 'diaper' "
+            "AND diaper IN ('wet', 'both') ORDER BY ts DESC, id DESC LIMIT 1",
+            (baby,),
+        ).fetchone()
+        return _row_to_event(row) if row else None
 
     def get_last_chat_activity(self, chat_id: int) -> datetime | None:
         """Most recent activity timestamp seen for ``chat_id``.

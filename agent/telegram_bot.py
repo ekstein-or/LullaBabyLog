@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from telegram import Update
@@ -29,6 +30,7 @@ from telegram.ext import (
 from agent.lang import looks_hebrew
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
 from agent.pipeline import PipelineDeps, handle_message
+from agent.summaries import build_checkup, render_checkup
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +66,7 @@ def log_inbound(*, chat_id: int, user_id: int, sender: str, text: str | None) ->
 
 
 def log_outbound(*, chat_id: int, source: str, text: str | None) -> None:
-    conv_logger.info(
-        "chat=%s source=%s out: %s", chat_id, source, _truncate(text)
-    )
+    conv_logger.info("chat=%s source=%s out: %s", chat_id, source, _truncate(text))
 
 
 @dataclass(frozen=True)
@@ -140,9 +140,7 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         log_outbound(chat_id=chat.id, source="pipeline", text="(silent)")
 
 
-def _log_unauthorized(
-    deps: PipelineDeps, chat: Any, user: Any, decision: AuthDecision
-) -> None:
+def _log_unauthorized(deps: PipelineDeps, chat: Any, user: Any, decision: AuthDecision) -> None:
     if deps.settings.TELEGRAM_GROUP_ID is None:
         logger.info(
             "discovery: saw chat_id=%s user_id=%s (name=%s). "
@@ -161,9 +159,7 @@ def _log_unauthorized(
     )
 
 
-async def _maybe_handle_onboarding(
-    deps: PipelineDeps, message: Any, chat_id: int
-) -> bool:
+async def _maybe_handle_onboarding(deps: PipelineDeps, message: Any, chat_id: int) -> bool:
     """Returns True if an /setup step handled the message (caller should skip the pipeline)."""
     if not has_active_setup(deps.db, chat_id):
         return False
@@ -199,10 +195,15 @@ HELP_TEXT_EN = (
     "  • 'weighed 4.2kg'\n"
     "Questions:\n"
     "  • 'how much today?'\n"
-    "  • 'when was the last feed?'\n"
-    "  • 'time since last feed?'\n"
+    "  • 'when was the last feed?' / 'time since last feed?'\n"
+    "  • 'where are we?' (a quick status hand-off)\n"
+    "  • 'how long has she been awake?'\n"
+    "  • 'when's the next feed/nap likely?'\n"
+    "  • 'how many wet diapers today?'\n"
     "Corrections: 'actually that was 100'.\n"
-    "Profile: /setup to onboard the baby, /profile to view or change."
+    "Profile: /setup to onboard the baby, /profile to view or change.\n"
+    "/checkup [7|14|month] — a summary to bring to the pediatrician.\n"
+    "I keep the log — I'm not medical advice."
 )
 HELP_TEXT_HE = (
     "אני מתעד האכלות, חיתולים, שינה, משקל.\n"
@@ -214,17 +215,21 @@ HELP_TEXT_HE = (
     "שאלות:\n"
     "  • 'כמה היום?'\n"
     "  • 'מתי הייתה ההאכלה האחרונה?'\n"
-    "  • 'כמה זמן מאז ההאכלה האחרונה?'\n"
+    "  • 'מה המצב?' (עדכון מצב מהיר)\n"
+    "  • 'כמה זמן היא ערה?'\n"
+    "  • 'מתי ההאכלה/השינה הבאה?'\n"
+    "  • 'כמה חיתולים רטובים היום?'\n"
     "תיקונים: 'בעצם זה היה 100'.\n"
-    "פרופיל: /setup לאתחול, /profile לצפייה או שינוי."
+    "פרופיל: /setup לאתחול, /profile לצפייה או שינוי.\n"
+    "/checkup [7|14|month] — סיכום לקחת לרופא/ת הילדים.\n"
+    "אני שומר את היומן — לא ייעוץ רפואי."
 )
 START_TEXT_EN = (
     "Hi — tell me a feed, diaper, sleep or weight and I'll log it. "
     "Send /setup to onboard the baby or /help for the full list."
 )
 START_TEXT_HE = (
-    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. "
-    "/setup כדי להתחיל או /help לרשימה המלאה."
+    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. /setup כדי להתחיל או /help לרשימה המלאה."
 )
 
 
@@ -312,6 +317,68 @@ async def on_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("/profile reply failed")
 
 
+def _parse_checkup_days(text: str | None) -> int:
+    """Days to summarize from a '/checkup [N|week|month]' command. Default 7."""
+    if not text:
+        return 7
+    parts = text.split()
+    if len(parts) < 2:
+        return 7
+    arg = parts[1].strip().lower()
+    if arg in ("week", "שבוע"):
+        return 7
+    if arg in ("month", "חודש"):
+        return 30
+    try:
+        return max(1, min(int(arg), 90))
+    except ValueError:
+        return 7
+
+
+async def on_checkup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Pediatrician-ready summary for the last N days (default 7).
+
+    Deterministic: aggregates the log, replies in chat, and saves a note in
+    the vault. No LLM call, no medical interpretation.
+    """
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        return
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
+    hebrew = looks_hebrew(message.text or "")
+    try:
+        days = _parse_checkup_days(message.text)
+        end = deps.clock.now().astimezone(deps.tz).date()
+        start = end - timedelta(days=days - 1)
+        summary = build_checkup(deps.db, deps.settings.BABY_NAME, start, end, deps.tz)
+        profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
+        copy = deps.voice.checkup.he if hebrew else deps.voice.checkup.en
+        text = render_checkup(summary, profile, copy)
+        deps.obsidian.write_checkup(text, start, end)
+    except Exception:
+        logger.exception("/checkup failed")
+        return
+    log_outbound(chat_id=chat.id, source="checkup", text=text)
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("/checkup reply failed")
+
+
 async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Abort any in-flight /setup flow for this chat."""
     deps = _deps_from_ctx(ctx)
@@ -345,11 +412,7 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             )
         except Exception:
             logger.exception("/cancel cleanup failed")
-        copy = (
-            deps.voice.setup.he
-            if looks_hebrew(message.text or "")
-            else deps.voice.setup.en
-        )
+        copy = deps.voice.setup.he if looks_hebrew(message.text or "") else deps.voice.setup.en
         log_outbound(chat_id=chat.id, source="cancel", text=copy.cancelled)
         try:
             await message.reply_text(copy.cancelled)
@@ -426,6 +489,7 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app.add_handler(CommandHandler("start", on_start))
     app.add_handler(CommandHandler("setup", on_setup))
     app.add_handler(CommandHandler("profile", on_profile))
+    app.add_handler(CommandHandler("checkup", on_checkup))
     app.add_handler(CommandHandler("cancel", on_cancel))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
     return app
@@ -448,6 +512,7 @@ __all__ = [
     "authorize",
     "build_application",
     "on_cancel",
+    "on_checkup",
     "on_help",
     "on_profile",
     "on_setup",

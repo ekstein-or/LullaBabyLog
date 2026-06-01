@@ -20,7 +20,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
-from agent.config import RuntimeConfig, Settings, VoiceConfig, load_runtime, load_voice
+from agent.config import (
+    InsightsConfig,
+    RuntimeConfig,
+    Settings,
+    VoiceConfig,
+    load_insights,
+    load_runtime,
+    load_voice,
+)
 from agent.db import Database
 from agent.lang import looks_hebrew
 from agent.llm import LLMError, LLMProvider, LLMResponse, ToolCall
@@ -41,6 +49,7 @@ class PipelineDeps:
     tz: ZoneInfo
     voice: VoiceConfig = field(default_factory=load_voice)
     runtime: RuntimeConfig = field(default_factory=load_runtime)
+    insights: InsightsConfig = field(default_factory=load_insights)
     # PRD §2 mandates serial per-chat processing. A per-chat asyncio lock
     # prevents two concurrent caregivers from racing the read-modify-write
     # on the daily Obsidian note (and silently dropping an event).
@@ -96,6 +105,8 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
         logged_by=logged_by,
         voice=deps.voice,
         runtime=deps.runtime,
+        insights=deps.insights,
+        reply_language=reply_language,
     )
 
     final_text = ""
