@@ -48,7 +48,8 @@ Telegram group ⇄ python-telegram-bot (long polling)
 ```
 
 - Single Python async process. Long polling — **no public URL**, works behind any home router.
-- Three LLM tools only: `log_event`, `query_log`, `edit_last`. The model never gets SQL or filesystem access.
+- Four LLM tools only: `log_event`, `query_log`, `edit_last`, `set_baby_profile`. The model never gets SQL or filesystem access.
+- `query_log` answers derived insights too — last event, daily totals, "where are we?" handoff, time-awake, suggestive next-nap/feed, and a hydration read — all computed by a deterministic engine (`agent/insights.py`), never by the model.
 - Every tool-argument blob is validated through Pydantic before any write.
 
 Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loaded agent contract in [CLAUDE.md](CLAUDE.md); the threat model in [SECURITY.md](SECURITY.md).
@@ -178,9 +179,10 @@ Tone, forbidden phrases, confirmation strings, the `<voice>` and
 mirror, the reply token cap, the dedupe window, and the validation
 range clamps all live as plain TOML under [`config/`](config/):
 
-- [`config/voice.toml`](config/voice.toml) — system prompt, voice/tonality, confirmation templates, emoji.
-- [`config/runtime.toml`](config/runtime.toml) — reply token cap, working-memory budget, dedupe window.
+- [`config/voice.toml`](config/voice.toml) — system prompt, voice/tonality, confirmation templates, emoji, `/checkup` labels.
+- [`config/runtime.toml`](config/runtime.toml) — reply token cap, working-memory budget, dedupe window, proactive check-ins.
 - [`config/validation.toml`](config/validation.toml) — policy bounds on amounts, weight, height, name length, DOB floor.
+- [`config/insights.toml`](config/insights.toml) — wake-window tables by age, hydration thresholds, prediction settings, the health-verification disclaimer copy, and the (off-by-default) data-driven nudge rules.
 
 Edit, restart the process, done — no Python edits, no rebuild. Bump
 the `version` field in `voice.toml` when you ship a meaningful prompt

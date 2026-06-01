@@ -8,6 +8,34 @@ While we are pre-1.0, breaking changes bump the minor version.
 
 ## [Unreleased]
 
+### Added
+- **Insights engine** (`agent/insights.py`) — deterministic, config-driven
+  derivations over the existing log: age-based wake windows, sleep state,
+  next-nap/next-feed predictions (suggestive, cluster-feed-guarded),
+  hydration status (wet-diaper count today + rolling 24h), and a
+  dual-caregiver handoff snapshot. All policy lives in the new
+  `config/insights.toml`; numbers come from the engine, never the model.
+- **New `query_log` metrics** the bot can answer on demand: `handoff`
+  ("where are we?"), `time_awake`, `next_nap`, `next_feed`, and
+  `hydration`. Health-adjacent answers carry a language-matched,
+  non-diagnostic verification disclaimer.
+- **Gentle data-driven nudges** (`agent/nudges.py`, off by default) — factual
+  reminders against operator-set thresholds (e.g. hours since the last wet
+  diaper / feed), with quiet hours, per-day ceiling, and min-gap guardrails,
+  all tunable in `config/insights.toml`. Never a judgement or medical advice.
+- **`/checkup [N|week|month]`** — a pediatrician-ready summary (feeds, volumes,
+  wet/dirty counts, sleep, weight trend) for the last N days; replies in chat
+  and saves a note to the vault.
+- **Hydration safety read** — a low wet-diaper count surfaces escalated, still
+  non-diagnostic verification copy; a logging gap (no diapers logged) reports
+  "insufficient data" rather than a false alarm.
+
+### Changed
+- `voice.toml` → version `2.5`: phrasing-variation guidance, two new `never_do`
+  rules (never apologize; never invent/recall numbers), new few-shot examples
+  for the insight intents, and `<rules>` for the new query metrics + disclaimer.
+- `/help` advertises the new insight queries and `/checkup`.
+
 ### Fixed
 - Bot no longer replies with the literal two characters `""` to
   chatter. The system prompt previously instructed Claude to "reply
