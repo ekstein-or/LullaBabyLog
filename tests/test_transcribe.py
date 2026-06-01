@@ -15,10 +15,12 @@ import pytest
 
 from agent.config import TranscriptionConfig
 from agent.transcribe import (
+    CommandRunner,
     LocalWhisperTranscriber,
     ModelFactory,
     StubTranscriber,
     TranscriptionError,
+    WhisperCppTranscriber,
     build_transcriber,
 )
 
@@ -154,3 +156,67 @@ async def test_missing_faster_whisper_raises_transcription_error() -> None:
     t = LocalWhisperTranscriber(_cfg(language="en"))
     with pytest.raises(TranscriptionError, match="faster-whisper"):
         await t.transcribe(Path("v.ogg"))
+
+
+# ---- whisper.cpp backend -------------------------------------------------
+
+
+def _wcpp_cfg(**over: object) -> TranscriptionConfig:
+    base: dict[str, object] = {
+        "enabled": True,
+        "engine": "whisper_cpp",
+        "whispercpp_bin": "whisper-cli",
+        "whispercpp_model": "/models/ivrit.bin",
+    }
+    base.update(over)
+    return TranscriptionConfig.model_validate(base)
+
+
+def _recording_runner(transcript: str) -> tuple[CommandRunner, list[list[str]]]:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str]) -> str:
+        calls.append(argv)
+        return transcript if argv[0] != "ffmpeg" else ""
+
+    return runner, calls
+
+
+def test_build_transcriber_whisper_cpp_engine() -> None:
+    built = build_transcriber(_wcpp_cfg())
+    assert isinstance(built, WhisperCppTranscriber)
+
+
+def test_whisper_cpp_requires_model_path() -> None:
+    with pytest.raises(TranscriptionError, match="whispercpp_model"):
+        WhisperCppTranscriber(_wcpp_cfg(whispercpp_model=""))
+
+
+async def test_whisper_cpp_converts_then_transcribes() -> None:
+    runner, calls = _recording_runner("שלום עולם")
+    t = WhisperCppTranscriber(_wcpp_cfg(language="he"), runner=runner)
+    out = await t.transcribe(Path("/tmp/note.ogg"))
+    assert out == "שלום עולם"
+    # First a 16kHz mono ffmpeg conversion, then whisper-cli with the model + lang.
+    assert calls[0][0] == "ffmpeg" and "16000" in calls[0]
+    cli = calls[1]
+    assert cli[0] == "whisper-cli"
+    assert "/models/ivrit.bin" in cli
+    assert cli[cli.index("-l") + 1] == "he"
+
+
+async def test_whisper_cpp_auto_language_passes_auto() -> None:
+    runner, calls = _recording_runner("hello")
+    t = WhisperCppTranscriber(_wcpp_cfg(language="auto"), runner=runner)
+    await t.transcribe(Path("/tmp/note.ogg"))
+    cli = calls[1]
+    assert cli[cli.index("-l") + 1] == "auto"
+
+
+async def test_whisper_cpp_runner_failure_wrapped() -> None:
+    def boom(argv: list[str]) -> str:
+        raise TranscriptionError("whisper-cli failed (rc=1)")
+
+    t = WhisperCppTranscriber(_wcpp_cfg(), runner=boom)
+    with pytest.raises(TranscriptionError):
+        await t.transcribe(Path("/tmp/note.ogg"))

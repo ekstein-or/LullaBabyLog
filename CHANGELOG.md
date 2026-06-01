@@ -18,6 +18,10 @@ While we are pre-1.0, breaking changes bump the minor version.
   loop, deletes audio immediately, and echoes the transcript so mis-hears are
   fixable. New `agent/transcribe.py`, `[transcription]` config in `runtime.toml`,
   and `[voice_input]` copy in `voice.toml`.
+  - Two selectable engines (`[transcription] engine`): `faster_whisper`
+    (CTranslate2) and `whisper_cpp` (shells to `whisper-cli`, **no onnxruntime** —
+    runs where faster-whisper can't, e.g. Intel macOS on Python 3.13). Both use
+    the ivrit-ai Hebrew model. Manual smoke: `tests/live_smoke_voice.py`.
 
 - **Insights engine** (`agent/insights.py`) — deterministic, config-driven
   derivations over the existing log: age-based wake windows, sleep state,

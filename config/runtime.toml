@@ -69,10 +69,25 @@ copy_he = "ערב טוב — איך עבר היום? 🌇"
 
 [transcription]
 enabled = false
+# engine: "faster_whisper" (CTranslate2; needs onnxruntime — install via the
+# `voice` group) or "whisper_cpp" (shells to whisper-cli; NO onnxruntime, so it
+# runs where faster-whisper can't, e.g. Intel macOS on Python 3.13).
+engine = "faster_whisper"
 language = "auto"        # auto | en | he
+
+# --- faster_whisper engine ---
 model_en = "small"       # tiny | base | small | medium | large-v3 | <HF id>
 model_he = "ivrit-ai/whisper-large-v3-turbo-ct2"
 device = "cpu"           # cpu | cuda
 compute_type = "int8"    # int8 | int8_float16 | float16 | ...
+
+# --- whisper_cpp engine ---
+# Needs `brew install whisper-cpp` (provides whisper-cli) + ffmpeg, and a GGML
+# model. For Hebrew, the ivrit-ai GGML model (ggml-model.bin from
+# huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml). One model serves all
+# languages here; `language` picks the -l flag.
+whispercpp_bin = "whisper-cli"
+whispercpp_model = ""    # absolute path to the .bin GGML model
+
 max_duration_seconds = 120
 max_file_bytes = 10000000
