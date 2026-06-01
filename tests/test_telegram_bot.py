@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import SecretStr
+from telegram.error import NetworkError
 
 from agent.clock import FrozenClock
 from agent.config import Settings
@@ -30,7 +31,9 @@ from agent.telegram_bot import (
     START_TEXT_EN,
     START_TEXT_HE,
     authorize,
+    build_application,
     on_checkup,
+    on_error,
     on_help,
     on_start,
     on_text_message,
@@ -503,3 +506,31 @@ async def test_voice_temp_file_cleaned_on_error(
     await on_voice_message(update, ctx)
     assert created and not Path(created[0]).exists()  # temp audio removed on error
     update.effective_message.reply_text.assert_awaited_once()  # failed copy
+
+
+# --- error handler ---------------------------------------------------------
+
+
+async def test_on_error_network_error_logs_warning_no_raise(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ctx = AsyncMock()
+    ctx.error = NetworkError("dns down")
+    with caplog.at_level("WARNING", logger="agent.telegram_bot"):
+        await on_error(object(), ctx)  # must not raise
+    assert any("will retry" in r.message for r in caplog.records)
+
+
+async def test_on_error_other_error_logged_as_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ctx = AsyncMock()
+    ctx.error = ValueError("boom")
+    with caplog.at_level("ERROR", logger="agent.telegram_bot"):
+        await on_error(object(), ctx)
+    assert any("unhandled error" in r.message for r in caplog.records)
+
+
+def test_build_application_registers_error_handler(deps: PipelineDeps) -> None:
+    app = build_application(deps)
+    assert app.error_handlers  # at least one error handler registered

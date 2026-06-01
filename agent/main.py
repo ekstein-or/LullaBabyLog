@@ -107,7 +107,11 @@ def main() -> int:
     register_proactive_jobs(app, deps)
     register_nudge_job(app, deps)
     logger.info("starting long-polling (drop_pending_updates=True)")
-    app.run_polling(drop_pending_updates=True)
+    # bootstrap_retries=-1: retry the initial connection forever, so the bot
+    # started during an ISP/DNS outage waits and connects when the network
+    # returns instead of aborting. (A bad token raises immediately — not a
+    # network error — so this never masks a misconfiguration.)
+    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
     return 0
 
 
