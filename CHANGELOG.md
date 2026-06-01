@@ -31,6 +31,10 @@ While we are pre-1.0, breaking changes bump the minor version.
   "insufficient data" rather than a false alarm.
 
 ### Changed
+- `voice.toml` → version `2.6`: the in-chat persona is now named **Lulla**
+  (**לולה** in Hebrew) — a gentle "she" who speaks about herself in the
+  feminine in Hebrew (`שומרת`/`שקטה`). Added "what's your name?" few-shots
+  (EN + HE) and made the name question an allowed (non-silent) exception.
 - `voice.toml` → version `2.5`: phrasing-variation guidance, two new `never_do`
   rules (never apologize; never invent/recall numbers), new few-shot examples
   for the insight intents, and `<rules>` for the new query metrics + disclaimer.
