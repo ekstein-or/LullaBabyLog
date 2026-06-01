@@ -213,6 +213,18 @@ async def test_whisper_cpp_auto_language_passes_auto() -> None:
     assert cli[cli.index("-l") + 1] == "auto"
 
 
+async def test_whisper_cpp_expands_home_and_env_in_model_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", "/home/test")
+    monkeypatch.setenv("MODELS", "/srv/models")
+    runner, calls = _recording_runner("ok")
+    t = WhisperCppTranscriber(_wcpp_cfg(whispercpp_model="~/m/${MODELS}/ivrit.bin"), runner=runner)
+    await t.transcribe(Path("/tmp/note.ogg"))
+    cli = calls[1]
+    assert cli[cli.index("-m") + 1] == "/home/test/m//srv/models/ivrit.bin"
+
+
 async def test_whisper_cpp_runner_failure_wrapped() -> None:
     def boom(argv: list[str]) -> str:
         raise TranscriptionError("whisper-cli failed (rc=1)")

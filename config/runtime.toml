@@ -87,7 +87,8 @@ compute_type = "int8"    # int8 | int8_float16 | float16 | ...
 # huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml). One model serves all
 # languages here; `language` picks the -l flag.
 whispercpp_bin = "whisper-cli"
-whispercpp_model = "/Users/orekstein/.cache/lullabot-whisper/ivrit-large-v3-turbo.bin"
+# ~ and ${ENV_VARS} are expanded, so this stays portable across machines.
+whispercpp_model = "~/.cache/lullabot-whisper/ivrit-large-v3-turbo.bin"
 
 max_duration_seconds = 120
 max_file_bytes = 10000000
