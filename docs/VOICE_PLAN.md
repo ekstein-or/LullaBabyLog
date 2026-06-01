@@ -108,17 +108,29 @@ The text pipeline is untouched and unaware of audio.
 
 ## 3. Configuration (config-driven, per project convention)
 
-**`config/runtime.toml`** — behavioral knobs:
+**`config/runtime.toml`** — behavioral knobs. **Per-language models**: a
+multilingual/English model and a Hebrew-finetuned model, both loaded by
+faster-whisper from a Hugging Face id or local path:
 ```toml
 [transcription]
 enabled = false              # off until the [voice] extra is installed + opted in
-model_size = "small"         # tiny | base | small | medium | large-v3 | <HF id>
 language = "auto"            # auto | en | he
+model_en = "small"           # multilingual model for English (tiny|base|small|medium|large-v3|<HF id>)
+model_he = "ivrit-ai/whisper-large-v3-turbo-ct2"   # Hebrew-finetuned, CTranslate2 (drop-in for faster-whisper)
 device = "cpu"               # cpu | cuda
 compute_type = "int8"        # int8 | int8_float16 | float16 ...
 max_duration_seconds = 120
 max_file_bytes = 10_000_000
 ```
+
+**Language routing** (`agent/transcribe.py`):
+- `language = "he"` → always use `model_he` (no detection cost; best if the
+  household speaks Hebrew to the bot).
+- `language = "en"` → always use `model_en`.
+- `language = "auto"` → a fast language-detection pass on `model_en` (decodes
+  only the first window), then transcribe with `model_he` if Hebrew is detected,
+  else `model_en`. Models are lazy-loaded and cached, so only the model(s)
+  actually used are downloaded/held in memory.
 
 **`config/voice.toml`** — user-facing copy (new optional `[voice_input.en|he]`
 model with defaults, like `[checkup]`, so existing fixtures stay valid):
@@ -146,9 +158,15 @@ A new frozen Pydantic `TranscriptionConfig` + `VoiceInputCopy`/`…ByLang` in
   target host and documenting a system `ffmpeg` install if needed.
 - **Model footprint:** `tiny`≈75MB … `small`≈500MB … `large-v3`≈1.5GB. `small`
   `int8` is the recommended EN balance on CPU.
-- **Hebrew accuracy:** stock Whisper Hebrew is mediocre. Offer (via the
-  `model_size` = HF id knob) a Hebrew-finetuned model (e.g. an `ivrit-ai`
-  Whisper) as an opt-in, with the size/speed tradeoff documented.
+- **Hebrew accuracy (decided):** stock Whisper Hebrew is mediocre, so Hebrew uses
+  [**`ivrit-ai/whisper-large-v3-turbo-ct2`**](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2)
+  — an open-source Hebrew-finetuned Whisper from the [ivrit-ai](https://huggingface.co/ivrit-ai)
+  project, published in **CTranslate2** format so it loads directly in
+  faster-whisper (no conversion). It is a `large-v3-turbo` derivative
+  (~1.5GB, `int8`): far better Hebrew than base/small, and "turbo" keeps it
+  usable on CPU — but heavier than `small`, so on a low-power host (e.g. a Pi)
+  weigh accuracy vs. latency or prefer a GPU. **Attribution required** — cite the
+  ivrit-ai Interspeech 2025 paper (see §8).
 - **Latency:** seconds per note depending on model/CPU; mitigated by the warm
   singleton + thread offload + chat action. Document expected ranges per model.
 
@@ -208,13 +226,22 @@ A new frozen Pydantic `TranscriptionConfig` + `VoiceInputCopy`/`…ByLang` in
   supported-versions set.
 - README "What leaves the machine" section gains a voice note clarifying audio is
   transcribed locally.
+- **Attribution** — credit the ivrit-ai Hebrew model in the README/NOTICE with
+  the requested citation:
+  > Marmor, Lifshitz, Snapir, Misgav. *Building an Accurate Open-Source Hebrew
+  > ASR System through Crowdsourcing.* Proc. Interspeech 2025, pp. 723–727.
+
+  Verify and record the model's license terms from its HF model card before
+  bundling/distributing.
 
 ## 9. Open decisions for you
-1. **Default model size** — `small` (better accuracy, ~500MB, slower on CPU) vs
-   `base` (~150MB, faster, rougher)? Recommend `small`, or `base` if running on a
-   low-power host (e.g. a Pi).
-2. **Hebrew model** — ship with stock multilingual Whisper and document the
-   Hebrew-finetune option, or default Hebrew users to a finetuned model out of the
-   box (larger download)?
+- **Hebrew model — decided:** `ivrit-ai/whisper-large-v3-turbo-ct2` (see §4).
+1. **English/`model_en` default** — `small` (better accuracy, ~500MB) vs `base`
+   (~150MB, faster, rougher) on CPU. Recommend `small`, or `base` on a low-power
+   host.
+2. **`language` default** — `auto` (detect-then-route, robust for a bilingual
+   household, small extra latency) vs pinning `he`/`en` if you essentially always
+   speak one language to the bot (skips detection, slightly faster). Recommend
+   `auto`.
 3. **Echo verbosity** — always show the full transcript, or only when it produced
    a log/answer (recommended), or a shortened transcript for long notes?
