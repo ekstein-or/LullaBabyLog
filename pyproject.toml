@@ -43,6 +43,13 @@ dev = [
   "detect-secrets==1.5.0",
   "pre-commit==4.3.0",
 ]
+# Optional: local voice-note transcription (faster-whisper / CTranslate2).
+# Not installed by default — `uv sync --group voice` to enable, then set
+# [transcription] enabled = true in config/runtime.toml. Heavy (model + native
+# wheels); the Hebrew model is an ivrit-ai CTranslate2 Whisper.
+voice = [
+  "faster-whisper>=1.1.0",
+]
 
 [tool.ruff]
 line-length = 100

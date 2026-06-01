@@ -157,12 +157,34 @@ For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process
 
 ---
 
+## Voice notes (optional)
+
+LullaBot can transcribe Telegram **voice notes** locally and run the transcript
+through the same pipeline — so *"fed her 120 at 3"* spoken works like typing it.
+It's **off by default**.
+
+```bash
+uv sync --group voice          # installs faster-whisper (heavy: model + native wheels)
+```
+Then in `config/runtime.toml` set `[transcription] enabled = true`. Models are
+downloaded on first use and cached. Hebrew uses the open-source Hebrew-finetuned
+[`ivrit-ai/whisper-large-v3-turbo-ct2`](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2);
+English uses a standard multilingual Whisper (`model_en`, default `small`). On a
+low-power host prefer a smaller `model_en` or a GPU (`device = "cuda"`).
+A short voice note may need `ffmpeg` available for OGG/Opus decoding.
+
+The bot echoes what it heard (`🎙 "…"`) next to the confirmation, so a mis-hear
+is obvious and fixable with the normal `actually 100` correction.
+
 ## What leaves the machine
 
 - **Claude provider:** the message text + a few turns of working memory + the system prompt go to Anthropic's API.
 - **Ollama provider:** nothing. Everything stays local.
+- **Voice notes:** transcribed **locally** (faster-whisper); the audio never leaves your disk and is deleted right after transcription. Only the resulting text follows the same path as a typed message.
 
 SQLite and the vault never leave your disk. Back up `data/baby.db` and your vault folder; LullaBot does not auto-upload anything.
+
+Hebrew transcription uses an [ivrit-ai](https://huggingface.co/ivrit-ai) model — if you rely on it, please credit their work (Marmor et al., *Building an Accurate Open-Source Hebrew ASR System through Crowdsourcing*, Interspeech 2025).
 
 ---
 

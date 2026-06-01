@@ -9,6 +9,16 @@ While we are pre-1.0, breaking changes bump the minor version.
 ## [Unreleased]
 
 ### Added
+- **Voice notes (opt-in, off by default)** — Telegram voice messages are
+  transcribed **locally** (Whisper via `faster-whisper`, in the optional `voice`
+  dependency group) and run through the existing pipeline. Per-language models: a
+  multilingual model for English and the Hebrew-finetuned
+  `ivrit-ai/whisper-large-v3-turbo-ct2` (CTranslate2), with `auto` detect-then-route.
+  Authorizes before download, bounds duration/size, transcribes off the event
+  loop, deletes audio immediately, and echoes the transcript so mis-hears are
+  fixable. New `agent/transcribe.py`, `[transcription]` config in `runtime.toml`,
+  and `[voice_input]` copy in `voice.toml`.
+
 - **Insights engine** (`agent/insights.py`) — deterministic, config-driven
   derivations over the existing log: age-based wake windows, sleep state,
   next-nap/next-feed predictions (suggestive, cluster-feed-guarded),
