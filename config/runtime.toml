@@ -68,12 +68,12 @@ copy_he = "ערב טוב — איך עבר היום? 🌇"
 # in faster-whisper). Audio is transcribed locally and never persisted.
 
 [transcription]
-enabled = false
+enabled = true
 # engine: "faster_whisper" (CTranslate2; needs onnxruntime — install via the
 # `voice` group) or "whisper_cpp" (shells to whisper-cli; NO onnxruntime, so it
 # runs where faster-whisper can't, e.g. Intel macOS on Python 3.13).
-engine = "faster_whisper"
-language = "auto"        # auto | en | he
+engine = "whisper_cpp"
+language = "he"          # auto | en | he
 
 # --- faster_whisper engine ---
 model_en = "small"       # tiny | base | small | medium | large-v3 | <HF id>
@@ -87,7 +87,7 @@ compute_type = "int8"    # int8 | int8_float16 | float16 | ...
 # huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml). One model serves all
 # languages here; `language` picks the -l flag.
 whispercpp_bin = "whisper-cli"
-whispercpp_model = ""    # absolute path to the .bin GGML model
+whispercpp_model = "/Users/orekstein/.cache/lullabot-whisper/ivrit-large-v3-turbo.bin"
 
 max_duration_seconds = 120
 max_file_bytes = 10000000
