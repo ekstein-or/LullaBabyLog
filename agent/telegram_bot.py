@@ -21,7 +21,7 @@ from typing import Any
 
 from telegram import Update
 from telegram.constants import ChatAction
-from telegram.error import TelegramError
+from telegram.error import NetworkError, TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -606,10 +606,26 @@ async def on_whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("/whoami reply failed")
 
 
+async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Global error handler.
+
+    A home bot rides out ISP/DNS blips, so a Telegram network error logs one
+    concise line (PTB keeps retrying the poll loop) instead of dumping a
+    traceback every few seconds. Anything else is logged with context so it's
+    visible without crashing the process.
+    """
+    err = ctx.error
+    if isinstance(err, NetworkError):
+        logger.warning("network error talking to Telegram (will retry): %s", err)
+        return
+    logger.error("unhandled error while processing an update: %s", err, exc_info=err)
+
+
 def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any, Any]:
     token = deps.settings.TELEGRAM_BOT_TOKEN.get_secret_value()
     app = ApplicationBuilder().token(token).build()
     app.bot_data["deps"] = deps
+    app.add_error_handler(on_error)
     app.add_handler(CommandHandler("whoami", on_whoami))
     app.add_handler(CommandHandler("help", on_help))
     app.add_handler(CommandHandler("start", on_start))
