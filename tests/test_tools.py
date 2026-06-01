@@ -230,3 +230,68 @@ def test_tool_schemas_shape() -> None:
         assert "input_schema" in tool
         assert tool["input_schema"]["type"] == "object"
         assert "properties" in tool["input_schema"]
+
+
+# ---- insight metrics (Phase 1c) ------------------------------------------
+
+
+async def _log(ctx: ToolContext, type_: str, ts: datetime, **fields: object) -> None:
+    payload: dict[str, object] = {"type": type_, "ts": ts.isoformat(), **fields}
+    res = await dispatch_tool("log_event", payload, ctx)
+    assert res.ok, res.error
+
+
+async def test_query_handoff(ctx: ToolContext) -> None:
+    await _log(ctx, "feed", NOW - timedelta(hours=1), amount_ml=130, food="formula")
+    await _log(ctx, "diaper", NOW - timedelta(minutes=30), diaper="wet")
+    res = await dispatch_tool("query_log", {"metric": "handoff"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["last_feed"]["amount_ml"] == 130
+    assert res.data["last_diaper"]["diaper"] == "wet"
+    assert res.data["asleep"] is False
+
+
+async def test_query_time_awake(ctx: ToolContext) -> None:
+    await _log(ctx, "sleep_start", NOW - timedelta(hours=2))
+    await _log(ctx, "sleep_end", NOW - timedelta(minutes=75))
+    res = await dispatch_tool("query_log", {"metric": "time_awake"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["asleep"] is False
+    assert res.data["awake_for_seconds"] == 75 * 60
+
+
+async def test_query_next_feed_predicts(ctx: ToolContext) -> None:
+    await _log(ctx, "feed", NOW - timedelta(hours=4), amount_ml=120)
+    await _log(ctx, "feed", NOW - timedelta(hours=2), amount_ml=120)
+    await _log(ctx, "feed", NOW, amount_ml=120)
+    res = await dispatch_tool("query_log", {"metric": "next_feed"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["based_on"] == 3
+    assert res.data["avg_interval_seconds"] == 2 * 3600
+
+
+async def test_query_hydration_low_carries_disclaimer(ctx: ToolContext) -> None:
+    await _log(ctx, "diaper", NOW - timedelta(hours=2), diaper="wet")
+    res = await dispatch_tool("query_log", {"metric": "hydration"}, ctx)
+    assert res.ok and res.data is not None
+    assert res.data["wet_24h"] == 1
+    assert res.data["is_low"] is True
+    # English disclaimer by default.
+    assert "pediatrician" in res.data["disclaimer"]
+
+
+async def test_query_hydration_disclaimer_hebrew(ctx: ToolContext) -> None:
+    await _log(ctx, "diaper", NOW - timedelta(hours=2), diaper="wet")
+    he_ctx = ToolContext(
+        db=ctx.db,
+        obsidian=ctx.obsidian,
+        clock=ctx.clock,
+        tz=TZ,
+        baby="baby",
+        logged_by="Dad",
+        reply_language="he",
+    )
+    res = await dispatch_tool("query_log", {"metric": "hydration"}, he_ctx)
+    assert res.ok and res.data is not None
+    # Hebrew copy mentions a doctor (רופא).
+    assert "רופא" in res.data["disclaimer"]

@@ -21,13 +21,24 @@ from pydantic import BaseModel, ValidationError
 from agent.clock import Clock
 from agent.config import (
     ConfirmationTemplates,
+    InsightsConfig,
     RuntimeConfig,
     VoiceConfig,
+    load_insights,
     load_runtime,
     load_validation,
     load_voice,
 )
 from agent.db import Database
+from agent.insights import (
+    age_in_weeks,
+    handoff_snapshot,
+    hydration_status,
+    predict_next_feed,
+    predict_next_nap,
+    sleep_state,
+    wake_window_for_age,
+)
 from agent.models import (
     BabyProfile,
     EventType,
@@ -94,8 +105,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "query_log",
         "description": (
-            "Answer a question about logged events. Use for totals, last event, counts, "
-            "intervals, sleep duration."
+            "Answer a question about logged events. Metrics: daily_summary, "
+            "last_event, feed_total, count_by_type, time_since_last, sleep_duration; "
+            "and the derived insights — handoff ('where are we?'/status), time_awake "
+            "('how long has she been up?'), next_nap and next_feed (suggestive "
+            "predictions), hydration (wet-diaper count vs target). The returned data "
+            "carries only numbers/times/booleans — phrase them; never invent figures. "
+            "If the result has a `disclaimer` field, weave it in verbatim."
         ),
         "input_schema": {
             "type": "object",
@@ -109,6 +125,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "count_by_type",
                         "time_since_last",
                         "sleep_duration",
+                        "handoff",
+                        "time_awake",
+                        "next_nap",
+                        "next_feed",
+                        "hydration",
                     ],
                 },
                 "type": {"type": "string"},
@@ -182,10 +203,22 @@ class ToolContext:
     logged_by: str
     voice: VoiceConfig = field(default_factory=load_voice)
     runtime: RuntimeConfig = field(default_factory=load_runtime)
+    insights: InsightsConfig = field(default_factory=load_insights)
+    # The language of the caregiver's latest message; used to return the
+    # health-verification disclaimer in the matching language.
+    reply_language: str = "en"
 
     @property
     def dedupe_window(self) -> timedelta:
         return timedelta(seconds=self.runtime.dedupe_window_seconds)
+
+    def verify_disclaimer(self) -> str:
+        d = self.insights.disclaimer
+        return d.verify_he if self.reply_language == "he" else d.verify_en
+
+    def low_hydration_disclaimer(self) -> str:
+        d = self.insights.disclaimer
+        return d.low_hydration_he if self.reply_language == "he" else d.low_hydration_en
 
 
 class ToolResult(BaseModel):
@@ -368,6 +401,18 @@ def _run_metric(
     day: date,
     ctx: ToolContext,
 ) -> dict[str, Any]:
+    insight = _INSIGHT_METRICS.get(metric)
+    if insight is not None:
+        return insight(ctx)
+    return _run_day_metric(metric, type_, day, ctx)
+
+
+def _run_day_metric(
+    metric: Metric,
+    type_: EventType | None,
+    day: date,
+    ctx: ToolContext,
+) -> dict[str, Any]:
     if metric == "daily_summary":
         events = ctx.db.daily_summary(ctx.baby, day, ctx.tz)
         return {
@@ -398,6 +443,100 @@ def _run_metric(
         duration = ctx.db.sleep_duration(ctx.baby, day, ctx.tz)
         return {"date": day.isoformat(), "seconds": int(duration.total_seconds())}
     raise ValueError(f"unknown metric: {metric}")
+
+
+def _wake_window(ctx: ToolContext) -> tuple[int | None, int | None]:
+    profile = ctx.db.get_baby_profile(ctx.baby)
+    today = ctx.clock.now().astimezone(ctx.tz).date()
+    weeks = age_in_weeks(profile.dob, today)
+    window = wake_window_for_age(ctx.insights.wake_windows, weeks)
+    if window is None:
+        return None, None
+    return window.low_min, window.high_min
+
+
+def _metric_handoff(ctx: ToolContext) -> dict[str, Any]:
+    snap = handoff_snapshot(ctx.db, ctx.baby, ctx.clock.now())
+    return {
+        "now_local": snap.now.astimezone(ctx.tz).isoformat(),
+        "last_feed": _event_payload(snap.last_feed, ctx.tz) if snap.last_feed else None,
+        "last_diaper": _event_payload(snap.last_diaper, ctx.tz) if snap.last_diaper else None,
+        "asleep": snap.sleep.asleep,
+        "awake_for_seconds": (
+            int(snap.sleep.awake_for.total_seconds()) if snap.sleep.awake_for else None
+        ),
+    }
+
+
+def _metric_time_awake(ctx: ToolContext) -> dict[str, Any]:
+    state = sleep_state(ctx.db, ctx.baby, ctx.clock.now())
+    low, high = _wake_window(ctx)
+    awake_seconds = int(state.awake_for.total_seconds()) if state.awake_for else None
+    nearing = (
+        not state.asleep
+        and awake_seconds is not None
+        and low is not None
+        and awake_seconds >= low * 60
+    )
+    return {
+        "asleep": state.asleep,
+        "awake_for_seconds": awake_seconds,
+        "wake_window_low_min": low,
+        "wake_window_high_min": high,
+        "nearing_window": nearing,
+    }
+
+
+def _metric_next_nap(ctx: ToolContext) -> dict[str, Any]:
+    now = ctx.clock.now()
+    state = sleep_state(ctx.db, ctx.baby, now)
+    weeks = age_in_weeks(ctx.db.get_baby_profile(ctx.baby).dob, now.astimezone(ctx.tz).date())
+    window = wake_window_for_age(ctx.insights.wake_windows, weeks)
+    pred = predict_next_nap(state, window, now)
+    return {
+        "earliest_local": pred.earliest.astimezone(ctx.tz).isoformat() if pred.earliest else None,
+        "latest_local": pred.latest.astimezone(ctx.tz).isoformat() if pred.latest else None,
+        "nearing": pred.nearing,
+        "asleep": state.asleep,
+    }
+
+
+def _metric_next_feed(ctx: ToolContext) -> dict[str, Any]:
+    pred = predict_next_feed(ctx.db, ctx.baby, ctx.clock.now(), ctx.insights.predictions)
+    return {
+        "next_estimate_local": (
+            pred.next_estimate.astimezone(ctx.tz).isoformat() if pred.next_estimate else None
+        ),
+        "avg_interval_seconds": (
+            int(pred.avg_interval.total_seconds()) if pred.avg_interval else None
+        ),
+        "based_on": pred.based_on,
+    }
+
+
+def _metric_hydration(ctx: ToolContext) -> dict[str, Any]:
+    status = hydration_status(
+        ctx.db, ctx.baby, ctx.clock.now(), ctx.tz, ctx.insights.hydration
+    )
+    disclaimer = ctx.low_hydration_disclaimer() if status.is_low_24h else ctx.verify_disclaimer()
+    return {
+        "wet_today": status.wet_today,
+        "wet_24h": status.wet_24h,
+        "target_per_day": status.target_per_day,
+        "is_low": status.is_low_24h,
+        "disclaimer": disclaimer,
+    }
+
+
+# Insight metrics depend only on the ToolContext (now/profile/config), unlike
+# the day/type-scoped metrics above. Dispatched by name to keep _run_metric flat.
+_INSIGHT_METRICS: dict[Metric, Callable[[ToolContext], dict[str, Any]]] = {
+    "handoff": _metric_handoff,
+    "time_awake": _metric_time_awake,
+    "next_nap": _metric_next_nap,
+    "next_feed": _metric_next_feed,
+    "hydration": _metric_hydration,
+}
 
 
 # --- edit_last -------------------------------------------------------------

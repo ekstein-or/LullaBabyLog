@@ -32,6 +32,11 @@ Metric = Literal[
     "count_by_type",
     "time_since_last",
     "sleep_duration",
+    "handoff",
+    "time_awake",
+    "next_nap",
+    "next_feed",
+    "hydration",
 ]
 
 EVENT_TYPES: tuple[EventType, ...] = (
