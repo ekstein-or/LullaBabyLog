@@ -26,8 +26,13 @@ TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)  # daytime
 
 
-def _rule(name: str = "hydration", *, metric: str = "hours_since_wet_diaper", thr: float = 6.0,
-          enabled: bool = True) -> NudgeRule:
+def _rule(
+    name: str = "hydration",
+    *,
+    metric: str = "hours_since_wet_diaper",
+    thr: float = 6.0,
+    enabled: bool = True,
+) -> NudgeRule:
     return NudgeRule(
         name=name,
         enabled=enabled,
@@ -75,8 +80,9 @@ def test_in_quiet_hours_equal_bounds_is_always_quiet() -> None:
 # ---- decide_nudge (pure) -------------------------------------------------
 
 
-def _state(hours: float | None, *, last_sent: datetime | None = None,
-           rule: NudgeRule | None = None) -> RuleState:
+def _state(
+    hours: float | None, *, last_sent: datetime | None = None, rule: NudgeRule | None = None
+) -> RuleState:
     return RuleState(
         rule=rule or _rule(),
         hours_since=hours,
@@ -87,8 +93,13 @@ def _state(hours: float | None, *, last_sent: datetime | None = None,
 
 def test_fires_when_threshold_exceeded() -> None:
     out = decide_nudge(
-        cfg=_cfg(), now=NOW, now_local=NOW, count_today=0, last_any_sent=None,
-        rule_states=[_state(7.0)], language="en",
+        cfg=_cfg(),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(7.0)],
+        language="en",
     )
     assert out is not None
     assert out.rule_name == "hydration"
@@ -97,16 +108,26 @@ def test_fires_when_threshold_exceeded() -> None:
 
 def test_hebrew_copy_selected() -> None:
     out = decide_nudge(
-        cfg=_cfg(), now=NOW, now_local=NOW, count_today=0, last_any_sent=None,
-        rule_states=[_state(7.0)], language="he",
+        cfg=_cfg(),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(7.0)],
+        language="he",
     )
     assert out is not None and "חיתול" in out.text
 
 
 def test_below_threshold_no_fire() -> None:
     out = decide_nudge(
-        cfg=_cfg(), now=NOW, now_local=NOW, count_today=0, last_any_sent=None,
-        rule_states=[_state(3.0)], language="en",
+        cfg=_cfg(),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(3.0)],
+        language="en",
     )
     assert out is None
 
@@ -114,48 +135,78 @@ def test_below_threshold_no_fire() -> None:
 def test_quiet_hours_suppresses() -> None:
     night = datetime(2026, 5, 28, 3, 0, tzinfo=TZ)
     out = decide_nudge(
-        cfg=_cfg(), now=night, now_local=night, count_today=0, last_any_sent=None,
-        rule_states=[_state(7.0)], language="en",
+        cfg=_cfg(),
+        now=night,
+        now_local=night,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(7.0)],
+        language="en",
     )
     assert out is None
 
 
 def test_daily_ceiling_suppresses() -> None:
     out = decide_nudge(
-        cfg=_cfg(max_per_day=2), now=NOW, now_local=NOW, count_today=2,
-        last_any_sent=None, rule_states=[_state(7.0)], language="en",
+        cfg=_cfg(max_per_day=2),
+        now=NOW,
+        now_local=NOW,
+        count_today=2,
+        last_any_sent=None,
+        rule_states=[_state(7.0)],
+        language="en",
     )
     assert out is None
 
 
 def test_global_min_gap_suppresses() -> None:
     out = decide_nudge(
-        cfg=_cfg(min_gap_minutes=90), now=NOW, now_local=NOW, count_today=0,
-        last_any_sent=NOW - timedelta(minutes=30), rule_states=[_state(7.0)], language="en",
+        cfg=_cfg(min_gap_minutes=90),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=NOW - timedelta(minutes=30),
+        rule_states=[_state(7.0)],
+        language="en",
     )
     assert out is None
 
 
 def test_per_rule_min_gap_suppresses() -> None:
     out = decide_nudge(
-        cfg=_cfg(), now=NOW, now_local=NOW, count_today=0, last_any_sent=None,
-        rule_states=[_state(7.0, last_sent=NOW - timedelta(minutes=30))], language="en",
+        cfg=_cfg(),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(7.0, last_sent=NOW - timedelta(minutes=30))],
+        language="en",
     )
     assert out is None
 
 
 def test_master_switch_off() -> None:
     out = decide_nudge(
-        cfg=_cfg(enabled=False), now=NOW, now_local=NOW, count_today=0,
-        last_any_sent=None, rule_states=[_state(7.0)], language="en",
+        cfg=_cfg(enabled=False),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(7.0)],
+        language="en",
     )
     assert out is None
 
 
 def test_none_hours_skipped() -> None:
     out = decide_nudge(
-        cfg=_cfg(), now=NOW, now_local=NOW, count_today=0, last_any_sent=None,
-        rule_states=[_state(None)], language="en",
+        cfg=_cfg(),
+        now=NOW,
+        now_local=NOW,
+        count_today=0,
+        last_any_sent=None,
+        rule_states=[_state(None)],
+        language="en",
     )
     assert out is None
 
@@ -165,13 +216,18 @@ def test_fairness_prefers_never_fired_rule() -> None:
     # never-fired one. min_gap satisfied for both (A fired 2h ago, global 2h ago).
     rule_a = _rule("hydration", metric="hours_since_wet_diaper")
     rule_b = _rule("feed_gap", metric="hours_since_feed")
-    state_a = RuleState(rule=rule_a, hours_since=7.0, since_hhmm="08:00",
-                        last_sent=NOW - timedelta(hours=2))
+    state_a = RuleState(
+        rule=rule_a, hours_since=7.0, since_hhmm="08:00", last_sent=NOW - timedelta(hours=2)
+    )
     state_b = RuleState(rule=rule_b, hours_since=7.0, since_hhmm="09:00", last_sent=None)
     out = decide_nudge(
-        cfg=_cfg(), now=NOW, now_local=NOW, count_today=1,
+        cfg=_cfg(),
+        now=NOW,
+        now_local=NOW,
+        count_today=1,
         last_any_sent=NOW - timedelta(hours=2),
-        rule_states=[state_a, state_b], language="en",
+        rule_states=[state_a, state_b],
+        language="en",
     )
     assert out is not None and out.rule_name == "feed_gap"
 

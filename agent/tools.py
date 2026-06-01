@@ -512,13 +512,9 @@ def _metric_next_feed(ctx: ToolContext) -> dict[str, Any]:
 
 
 def _metric_hydration(ctx: ToolContext) -> dict[str, Any]:
-    status = hydration_status(
-        ctx.db, ctx.baby, ctx.clock.now(), ctx.tz, ctx.insights.hydration
-    )
+    status = hydration_status(ctx.db, ctx.baby, ctx.clock.now(), ctx.tz, ctx.insights.hydration)
     # Escalated copy only for a genuine low count — never for a logging gap.
-    disclaimer = (
-        ctx.low_hydration_disclaimer() if status.is_low_24h else ctx.verify_disclaimer()
-    )
+    disclaimer = ctx.low_hydration_disclaimer() if status.is_low_24h else ctx.verify_disclaimer()
     return {
         "wet_today": status.wet_today,
         "wet_24h": status.wet_24h,

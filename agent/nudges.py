@@ -156,9 +156,7 @@ async def run_nudge_job(deps: PipelineDeps, *, send: SendFn) -> None:
             return
         now = deps.clock.now()
         now_local = now.astimezone(deps.tz)
-        day_start = datetime(
-            now_local.year, now_local.month, now_local.day, tzinfo=deps.tz
-        )
+        day_start = datetime(now_local.year, now_local.month, now_local.day, tzinfo=deps.tz)
         outcome = decide_nudge(
             cfg=cfg,
             now=now,

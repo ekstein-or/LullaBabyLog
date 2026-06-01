@@ -66,9 +66,7 @@ def log_inbound(*, chat_id: int, user_id: int, sender: str, text: str | None) ->
 
 
 def log_outbound(*, chat_id: int, source: str, text: str | None) -> None:
-    conv_logger.info(
-        "chat=%s source=%s out: %s", chat_id, source, _truncate(text)
-    )
+    conv_logger.info("chat=%s source=%s out: %s", chat_id, source, _truncate(text))
 
 
 @dataclass(frozen=True)
@@ -142,9 +140,7 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         log_outbound(chat_id=chat.id, source="pipeline", text="(silent)")
 
 
-def _log_unauthorized(
-    deps: PipelineDeps, chat: Any, user: Any, decision: AuthDecision
-) -> None:
+def _log_unauthorized(deps: PipelineDeps, chat: Any, user: Any, decision: AuthDecision) -> None:
     if deps.settings.TELEGRAM_GROUP_ID is None:
         logger.info(
             "discovery: saw chat_id=%s user_id=%s (name=%s). "
@@ -163,9 +159,7 @@ def _log_unauthorized(
     )
 
 
-async def _maybe_handle_onboarding(
-    deps: PipelineDeps, message: Any, chat_id: int
-) -> bool:
+async def _maybe_handle_onboarding(deps: PipelineDeps, message: Any, chat_id: int) -> bool:
     """Returns True if an /setup step handled the message (caller should skip the pipeline)."""
     if not has_active_setup(deps.db, chat_id):
         return False
@@ -235,8 +229,7 @@ START_TEXT_EN = (
     "Send /setup to onboard the baby or /help for the full list."
 )
 START_TEXT_HE = (
-    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. "
-    "/setup כדי להתחיל או /help לרשימה המלאה."
+    "שלום — שלחו האכלה / חיתול / שינה / משקל ואני אתעד. /setup כדי להתחיל או /help לרשימה המלאה."
 )
 
 
@@ -419,11 +412,7 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             )
         except Exception:
             logger.exception("/cancel cleanup failed")
-        copy = (
-            deps.voice.setup.he
-            if looks_hebrew(message.text or "")
-            else deps.voice.setup.en
-        )
+        copy = deps.voice.setup.he if looks_hebrew(message.text or "") else deps.voice.setup.en
         log_outbound(chat_id=chat.id, source="cancel", text=copy.cancelled)
         try:
             await message.reply_text(copy.cancelled)

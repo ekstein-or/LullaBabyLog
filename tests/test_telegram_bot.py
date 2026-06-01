@@ -316,9 +316,7 @@ async def test_conversation_log_marks_silence_explicitly(
 async def test_conversation_log_captures_help_command(
     deps: PipelineDeps, caplog: pytest.LogCaptureFixture
 ) -> None:
-    update, ctx = _make_update_ctx(
-        chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps
-    )
+    update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, text="/help", deps=deps)
     with caplog.at_level("INFO", logger="agent.conversation"):
         await on_help(update, ctx)
     assert "in: /help" in caplog.text

@@ -41,9 +41,7 @@ class CheckupSummary:
     @property
     def active_days(self) -> int:
         """Days with at least one logged event — the divisor for averages."""
-        return sum(
-            1 for r in self.rows if r.feeds or r.wet or r.dirty or r.naps or r.sleep_seconds
-        )
+        return sum(1 for r in self.rows if r.feeds or r.wet or r.dirty or r.naps or r.sleep_seconds)
 
 
 def _sleep_and_naps_by_day(
@@ -128,9 +126,7 @@ def render_checkup(summary: CheckupSummary, profile: BabyProfile, copy: CheckupC
         f"{copy.period}: {summary.start.isoformat()} → {summary.end.isoformat()}",
         "",
     ]
-    active = [
-        r for r in summary.rows if r.feeds or r.wet or r.dirty or r.naps or r.sleep_seconds
-    ]
+    active = [r for r in summary.rows if r.feeds or r.wet or r.dirty or r.naps or r.sleep_seconds]
     if not active and not summary.weights:
         lines.append(copy.none_logged)
         lines.append("")

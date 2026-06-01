@@ -166,9 +166,7 @@ def load_settings() -> Settings:
 
 CONFIG_DIR_ENV = "LULLABOT_CONFIG_DIR"
 _DEFAULT_CONFIG_DIR = Path("config")
-_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset(
-    {"2.0", "2.1", "2.2", "2.3", "2.4", "2.5"}
-)
+_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"2.0", "2.1", "2.2", "2.3", "2.4", "2.5"})
 
 
 class ConfirmationTemplates(BaseModel):
@@ -356,9 +354,7 @@ class VoiceConfig(BaseModel):
         en = sum(1 for ex in value if ex.lang == "en")
         he = sum(1 for ex in value if ex.lang == "he")
         if en < 10 or he < 10:
-            raise ValueError(
-                f"examples must include ≥10 EN and ≥10 HE; got en={en} he={he}."
-            )
+            raise ValueError(f"examples must include ≥10 EN and ≥10 HE; got en={en} he={he}.")
         return value
 
 

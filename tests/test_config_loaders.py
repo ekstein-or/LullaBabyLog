@@ -35,19 +35,11 @@ def _voice_examples_block() -> str:
     parts: list[str] = []
     for i in range(10):
         parts.append(
-            "[[examples]]\n"
-            'lang = "en"\n'
-            f'context = "en{i}"\n'
-            f'user = "u{i}"\n'
-            f'assistant = "a{i}"\n'
+            f'[[examples]]\nlang = "en"\ncontext = "en{i}"\nuser = "u{i}"\nassistant = "a{i}"\n'
         )
     for i in range(10):
         parts.append(
-            "[[examples]]\n"
-            'lang = "he"\n'
-            f'context = "he{i}"\n'
-            f'user = "ש{i}"\n'
-            f'assistant = "ב{i}"\n'
+            f'[[examples]]\nlang = "he"\ncontext = "he{i}"\nuser = "ש{i}"\nassistant = "ב{i}"\n'
         )
     return "\n".join(parts)
 
@@ -60,7 +52,8 @@ _SYSTEM_TMPL_LINE = (
     '"'
 )
 
-_GOOD_VOICE = """\
+_GOOD_VOICE = (
+    """\
 version = "2.4"
 error_reply = "x"
 turn_reminder = "x"
@@ -68,7 +61,9 @@ prompt_cache = true
 persona = "p"
 never_do = ["a", "b", "c"]
 time_calibration = "t"
-""" + _SYSTEM_TMPL_LINE + """
+"""
+    + _SYSTEM_TMPL_LINE
+    + """
 
 [emoji]
 status = ["✓"]
@@ -84,7 +79,9 @@ diaper = "🧷"
 weight = "⚖️"
 note = "📝"
 
-""" + _voice_examples_block() + """
+"""
+    + _voice_examples_block()
+    + """
 [confirmation_templates]
 feed_with_amount = "x"
 feed_food_only = "x"
@@ -155,6 +152,7 @@ label_dob = "x"
 label_weight = "x"
 label_height = "x"
 """
+)
 
 _GOOD_RUNTIME = """\
 reply_max_tokens = 80

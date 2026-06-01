@@ -516,9 +516,7 @@ class Database:
 
     def list_baby_profiles(self) -> list[BabyProfile]:
         """All profile rows, ordered by id. Used to detect twin setups."""
-        rows = self._conn.execute(
-            "SELECT * FROM baby_profiles ORDER BY id ASC"
-        ).fetchall()
+        rows = self._conn.execute("SELECT * FROM baby_profiles ORDER BY id ASC").fetchall()
         return [_row_to_profile(r) for r in rows]
 
     # --- onboarding state -------------------------------------------------
