@@ -386,6 +386,140 @@ class ValidationConfig(BaseModel):
         return self
 
 
+# ---- Insights config (wake windows, hydration, predictions, nudges) ------
+#
+# Policy surface for the deterministic insights engine (agent/insights.py).
+# Mechanism lives in code; thresholds/tables/copy live here and in
+# config/insights.toml so they are product-tunable without a code change.
+
+_HHMM_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+NudgeMetric = Literal[
+    "hours_since_wet_diaper",
+    "hours_since_feed",
+]
+
+
+def _check_hhmm(value: str) -> str:
+    if not _HHMM_TIME_RE.match(value):
+        raise ValueError(f"time {value!r} must be HH:MM (00:00-23:59).")
+    return value
+
+
+class WakeWindowBucket(BaseModel):
+    """One age bucket: babies with age_weeks <= max_weeks fall in here."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_weeks: int = Field(gt=0)
+    low_min: int = Field(gt=0)
+    high_min: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> WakeWindowBucket:
+        if self.low_min > self.high_min:
+            raise ValueError("wake-window low_min must be <= high_min.")
+        return self
+
+
+class WakeWindowConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    buckets: list[WakeWindowBucket] = Field(min_length=1)
+
+    @field_validator("buckets")
+    @classmethod
+    def _ascending(cls, value: list[WakeWindowBucket]) -> list[WakeWindowBucket]:
+        weeks = [b.max_weeks for b in value]
+        if weeks != sorted(weeks):
+            raise ValueError("wake_windows.buckets must be ordered by ascending max_weeks.")
+        return value
+
+
+class PredictionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    feed_interval_lookback: int = Field(gt=0, le=50)
+
+
+class HydrationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    target_wet_per_day: int = Field(gt=0)
+    low_wet_floor: int = Field(ge=0)
+
+
+class InsightsDisclaimer(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    verify_en: str = Field(min_length=1)
+    verify_he: str = Field(min_length=1)
+    low_hydration_en: str = Field(min_length=1)
+    low_hydration_he: str = Field(min_length=1)
+
+
+class NudgeRule(BaseModel):
+    """One factual, threshold-based reminder. Off until opted in."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=32)
+    enabled: bool = False
+    metric: NudgeMetric
+    threshold_hours: float = Field(ge=0, le=72)
+    copy_en: str = Field(min_length=1)
+    copy_he: str = Field(min_length=1)
+
+
+class NudgeConfig(BaseModel):
+    """Master switch + global guardrails for data-driven nudges."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    quiet_start: str = "22:00"
+    quiet_end: str = "07:00"
+    max_per_day: int = Field(default=4, ge=0, le=48)
+    min_gap_minutes: int = Field(default=90, ge=0, le=1440)
+    rules: list[NudgeRule] = Field(default_factory=list)
+
+    @field_validator("quiet_start", "quiet_end")
+    @classmethod
+    def _valid_hhmm(cls, value: str) -> str:
+        return _check_hhmm(value)
+
+    @field_validator("rules")
+    @classmethod
+    def _unique_rule_names(cls, value: list[NudgeRule]) -> list[NudgeRule]:
+        names = [r.name for r in value]
+        if len(names) != len(set(names)):
+            raise ValueError("nudges.rules names must be unique.")
+        return value
+
+    @property
+    def active_rules(self) -> list[NudgeRule]:
+        """Rules that would actually fire (master switch + per-rule flag)."""
+        if not self.enabled:
+            return []
+        return [r for r in self.rules if r.enabled]
+
+
+class InsightsConfig(BaseModel):
+    """Deterministic-insights policy: wake windows, hydration, nudges, copy."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: str = Field(min_length=1)
+    wake_windows: WakeWindowConfig
+    predictions: PredictionConfig
+    hydration: HydrationConfig
+    disclaimer: InsightsDisclaimer
+    nudges: NudgeConfig = Field(default_factory=NudgeConfig)
+
+
 def _config_dir() -> Path:
     override = os.environ.get(CONFIG_DIR_ENV)
     return Path(override) if override else _DEFAULT_CONFIG_DIR
@@ -415,3 +549,7 @@ def load_runtime() -> RuntimeConfig:
 
 def load_validation() -> ValidationConfig:
     return ValidationConfig.model_validate(_read_toml("validation.toml"))
+
+
+def load_insights() -> InsightsConfig:
+    return InsightsConfig.model_validate(_read_toml("insights.toml"))

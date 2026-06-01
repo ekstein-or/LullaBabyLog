@@ -1,0 +1,103 @@
+# LullaBot insights configuration.
+#
+# Policy knobs for the deterministic insights engine (agent/insights.py):
+# wake-window tables by age, hydration thresholds, prediction settings,
+# the health-verification disclaimer copy, and the (off-by-default)
+# data-driven nudge rules. Code ships the *mechanism*; this file ships the
+# *policy*. Edit + restart the process — no Python changes needed.
+#
+# Bump `version` when you ship a meaningful change; it is logged per turn
+# alongside the voice version for regression tracing.
+
+version = "1.0"
+
+# ---- Wake windows --------------------------------------------------------
+#
+# Typical awake-time spans by age, used to answer "how long has she been
+# awake?" and to suggest a likely next-nap time. Buckets are matched by the
+# first one whose `max_weeks` is >= the baby's age in weeks (so they must be
+# listed in ascending `max_weeks` order). `low_min`/`high_min` are minutes.
+# These are GENERAL guidance ranges, never per-baby medical advice.
+
+[wake_windows]
+enabled = true
+buckets = [
+  { max_weeks = 4,    low_min = 30,  high_min = 60 },
+  { max_weeks = 8,    low_min = 45,  high_min = 90 },
+  { max_weeks = 13,   low_min = 60,  high_min = 120 },
+  { max_weeks = 17,   low_min = 75,  high_min = 150 },
+  { max_weeks = 30,   low_min = 120, high_min = 240 },
+  { max_weeks = 9999, low_min = 150, high_min = 270 },
+]
+
+# ---- Predictions ---------------------------------------------------------
+#
+# "When's her next feed/nap likely?" Predictions blend recent observed
+# intervals with the age-based wake window. Kept deliberately suggestive —
+# framed as a likelihood, never a schedule to obey.
+
+[predictions]
+enabled = true
+# How many recent feeds to average when estimating the next feed interval.
+feed_interval_lookback = 6
+
+# ---- Hydration -----------------------------------------------------------
+#
+# Wet-diaper count is a recognised hydration proxy. We surface it
+# descriptively; the engine flags a low count so the voice layer can append
+# the (configurable, non-diagnostic) verification line below. Never a
+# diagnosis — always points to a clinician.
+
+[hydration]
+enabled = true
+# Typical target for wet diapers per full day (from ~day 5). Display only.
+target_wet_per_day = 6
+# At or below this many wet diapers in a 24h window, the engine raises a
+# "low" flag and the escalated verification copy is used.
+low_wet_floor = 3
+
+# ---- Health verification copy (EN/HE) ------------------------------------
+#
+# Reused everywhere a health-adjacent answer is given so the tone stays
+# consistent and the operator can tune/translate it in one place.
+
+[disclaimer]
+verify_en = "I just keep the log — for anything health-related, check with your pediatrician."
+verify_he = "אני רק שומר את היומן — לכל דבר רפואי כדאי להתייעץ עם רופא/ת הילדים."
+low_hydration_en = "That's on the low side for a full day — if it stays low, worth a call to your pediatrician."
+low_hydration_he = "זה נמוך יחסית ליום שלם — אם זה ממשיך, כדאי להתקשר לרופא/ת הילדים."
+
+# ---- Data-driven nudges (OFF BY DEFAULT) ---------------------------------
+#
+# Gentle, FACTUAL reminders of logged data against an operator-set
+# threshold — never a judgement or pattern claim. The whole feature and
+# each rule are off until the operator opts in. Quiet hours and rate limits
+# are enforced in code; tune them here. Each rule's copy may use the
+# `{since}` placeholder (HH:MM of the last relevant event).
+
+[nudges]
+enabled = false
+# No nudge fires inside the quiet window (local time). Newborns wake at
+# night; a nudge then is hostile.
+quiet_start = "22:00"
+quiet_end = "07:00"
+# Hard ceiling on total nudges per local day, and the minimum gap between
+# any two nudges (minutes).
+max_per_day = 4
+min_gap_minutes = 90
+
+[[nudges.rules]]
+name = "hydration"
+enabled = false
+metric = "hours_since_wet_diaper"
+threshold_hours = 6.0
+copy_en = "Haven't seen a wet diaper logged since {since} — worth a check."
+copy_he = "לא נרשם חיתול רטוב מאז {since} — אולי כדאי לבדוק."
+
+[[nudges.rules]]
+name = "feed_gap"
+enabled = false
+metric = "hours_since_feed"
+threshold_hours = 3.5
+copy_en = "~{since} was the last feed — just flagging the gap."
+copy_he = "ההאכלה האחרונה הייתה ב-{since} — רק מציין את הפער."
