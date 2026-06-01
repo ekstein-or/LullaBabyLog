@@ -26,43 +26,49 @@ In chat the bot's persona is **Lulla** (Hebrew: **לולה**) — a calm, warm,
 deliberately terse presence, not a chirpy form-filler.
 
 ### Who it's for
+
 Two sleep-deprived caregivers sharing one newborn (0–3 months is the design
 center), who want a frictionless shared log they fully own.
 
 ### The problem it solves
+
 Mainstream baby-tracking apps are tap-through forms that are hard to use
 one-handed at 3am, get multi-caregiver sync wrong, and amplify anxiety by
 flagging deviations from "normal." LullaBot's three structural advantages:
 
 1. **Zero-friction input** — natural language (and natural-language *output*),
-   not forms.
+  not forms.
 2. **Conflict-free shared truth** — the Telegram group *is* the single source
-   of truth; both parents see every event live, no sync engine to get wrong.
+  of truth; both parents see every event live, no sync engine to get wrong.
 3. **Privacy / ownership** — self-hosted, open source, data on your disk; with
-   the Ollama provider, nothing leaves the machine at all.
+  the Ollama provider, nothing leaves the machine at all.
 
 ### Design principles
+
 - **Correctness over convenience.** Family health data; quality and security
-  are first-class.
+are first-class.
 - **Facts, never judgement.** No medical/percentile/"is this normal" commentary;
-  health-adjacent answers always point to a clinician.
+health-adjacent answers always point to a clinician.
 - **Silence is a feature.** Anything that isn't a log, query, correction, or
-  profile action produces zero output.
+profile action produces zero output.
 - **Mechanism in code, policy in config.** Tone, thresholds, copy, and tuning
-  live in TOML, not Python.
+live in TOML, not Python.
 - **Treat all model output as untrusted.** Every tool argument is validated
-  before it touches storage.
+before it touches storage.
 
 ### Non-goals (v1/v2)
-Medical interpretation, growth percentiles, multi-baby UI, voice/image parsing,
-and a web dashboard are all out of scope. The schema *allows* multiple babies,
-but no multi-baby UI is built.
+
+Medical interpretation, growth percentiles, multi-baby UI, image parsing, and a
+web dashboard are all out of scope. The schema *allows* multiple babies, but no
+multi-baby UI is built. (Voice-note transcription **is** supported — opt-in, off
+by default; see Capabilities and §3.16.)
 
 ---
 
 ## 2. Capabilities
 
 ### Logging (natural language → structured event)
+
 Five event types: **feed** (amount_ml and/or free-text food), **diaper**
 (wet / dirty / both), **sleep_start**, **sleep_end**, **weight**, and free-form
 **note**. Relative phrases ("just now", "an hour ago", "at 2:15") are resolved
@@ -70,51 +76,68 @@ against the current local time. Every reply attributes the logger
 ("…, Mom 🍼").
 
 ### Corrections
+
 *"actually that was 100"* edits the most recent matching event and shows the
 diff (`100 ml (was 130)`), in chat and in the Obsidian note.
 
 ### Profile & onboarding
+
 A consented baby profile (display name, gender, DOB, weight, height). `/setup`
 runs a short multi-turn flow (with a twins branch); `/profile` views it; natural
 language ("her name is Noa", "weight is now 5.1kg") updates it. The name is only
 stored after explicit consent.
 
 ### Questions & insights (on demand)
+
 `query_log` answers, with numbers computed by a deterministic engine (never the
 model):
 
-| Intent | Metric |
-|---|---|
-| Today's totals / counts | `feed_total`, `count_by_type`, `daily_summary` |
-| Last event / time since | `last_event`, `time_since_last` |
-| Sleep total | `sleep_duration` |
+
+| Intent                   | Metric                                                      |
+| ------------------------ | ----------------------------------------------------------- |
+| Today's totals / counts  | `feed_total`, `count_by_type`, `daily_summary`              |
+| Last event / time since  | `last_event`, `time_since_last`                             |
+| Sleep total              | `sleep_duration`                                            |
 | "Where are we?" hand-off | `handoff` (last feed, last diaper, awake/asleep + how long) |
-| "How long awake?" | `time_awake` (+ age-based wake window, nearing flag) |
-| "Next nap/feed likely?" | `next_nap`, `next_feed` (suggestive predictions) |
-| "How many wet diapers?" | `hydration` (today + rolling 24h vs target) |
+| "How long awake?"        | `time_awake` (+ age-based wake window, nearing flag)        |
+| "Next nap/feed likely?"  | `next_nap`, `next_feed` (suggestive predictions)            |
+| "How many wet diapers?"  | `hydration` (today + rolling 24h vs target)                 |
+
 
 ### Gentle nudges (opt-in, off by default)
+
 Factual reminders against operator-set thresholds (e.g. "no wet diaper logged
 since 09:10"), never a judgement. Guardrailed by quiet hours, a per-day ceiling,
 and minimum gaps — all tunable in `config/insights.toml`.
 
 ### Proactive check-ins
+
 Two daily slots (default 08:00 / 20:00) send a warm one-liner only when the
 group has been silent for a configured stretch.
 
 ### Checkup export
+
 `/checkup [N|week|month]` produces a pediatrician-ready summary (feeds &
 volumes, wet/dirty counts, sleep totals, weight trend) for the last N days,
 replies in chat, and saves a note to the vault.
 
+### Voice notes (optional, off by default)
+
+A Telegram voice note is transcribed **locally** (Whisper via faster-whisper) and
+the transcript runs through the same pipeline. English uses a multilingual model;
+Hebrew uses the finetuned `ivrit-ai/whisper-large-v3-turbo-ct2`. The bot echoes
+what it heard so a mis-hear is fixable via the normal correction. Audio is never
+persisted. See §3.16.
+
 ### Cross-cutting
+
 - **Bilingual** — replies match the caregiver's language (English / Hebrew),
-  detected per message.
+detected per message.
 - **Obsidian mirror** — every event becomes a bullet in `YYYY-MM-DD.md`, plus
-  `Profile.md`, `Growth.md`, and `Checkup …md` notes.
+`Profile.md`, `Growth.md`, and `Checkup …md` notes.
 - **Silence discipline** — idle chatter, emotion, stickers → no output.
 - **Commands** — `/start`, `/help`, `/setup`, `/profile`, `/checkup`,
-  `/cancel`, `/whoami`.
+`/cancel`, `/whoami`.
 
 ---
 
@@ -143,28 +166,30 @@ disk.
 
 ### 3.2 Component map
 
-| Module | Responsibility |
-|---|---|
-| `agent/main.py` | Process entry: load config, build `PipelineDeps`, register handlers + jobs, run polling. Installs a secret-scrubbing log filter. |
-| `agent/telegram_bot.py` | Thin Telegram layer: auth filter, command handlers, typing indicator, routes to pipeline or onboarding. |
-| `agent/pipeline.py` | Per-message orchestration: builds the prompt, runs the LLM tool-calling loop, applies the silence rule, persists working memory. Never raises into its caller. |
-| `agent/prompts.py` | Assembles the system prompt: a cacheable **prefix** (persona, never-do, time-of-day, emoji policy, few-shots) + a small dynamic **tail** (current time, sender, language, profile, rules, safety). |
-| `agent/llm.py` | Provider abstraction (`LLMProvider` protocol) over Anthropic and Ollama; `build_provider`; tool/response normalization. |
-| `agent/stub_llm.py` | Deterministic provider for tests and the CLI harness. |
-| `agent/tools.py` | The four tool schemas + dispatch; validates every argument via Pydantic before any write; maps `query_log` metrics to the insights engine. |
-| `agent/models.py` | Pydantic models for tool args and stored rows; enums, range clamps, the +5-minute future-timestamp guard. |
-| `agent/insights.py` | **Pure** deterministic facts: wake windows, sleep state, next-nap/feed predictions, hydration, handoff. No prose, no I/O beyond the injected DB. |
-| `agent/summaries.py` | **Pure** date-range aggregation + checkup rendering (sleep paired across midnight). |
-| `agent/nudges.py` | Config-driven nudge engine: pure `decide_nudge` + an exception-isolated job. |
-| `agent/scheduler.py` | Proactive daily check-in slots via the JobQueue. |
-| `agent/db.py` | SQLite persistence (WAL); all queries parameterized; runtime column names come from literal whitelists. |
-| `agent/obsidian.py` | Atomic, path-confined markdown writes (daily notes, Profile, Growth, Checkup). |
-| `agent/onboarding.py` | Persisted `/setup` state machine (incl. twins). |
-| `agent/config.py` | All env settings + the four TOML config loaders, as frozen Pydantic models. |
-| `agent/clock.py` | Injectable `Clock` (`SystemClock` / `FrozenClock`) so time is deterministic in tests. |
-| `agent/lang.py` | Cheap Hebrew detection + the `Language` literal. |
-| `agent/baby_router.py` | Prefix→baby routing for twin households (module + tests exist; **not yet wired** into the live pipeline, which targets the single configured baby). |
-| `agent/cli.py` | Local harness to run the full pipeline without Telegram (uses the stub provider). |
+
+| Module                  | Responsibility                                                                                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent/main.py`         | Process entry: load config, build `PipelineDeps`, register handlers + jobs, run polling. Installs a secret-scrubbing log filter.                                                                   |
+| `agent/telegram_bot.py` | Thin Telegram layer: auth filter, command handlers, typing indicator, routes to pipeline or onboarding.                                                                                            |
+| `agent/pipeline.py`     | Per-message orchestration: builds the prompt, runs the LLM tool-calling loop, applies the silence rule, persists working memory. Never raises into its caller.                                     |
+| `agent/prompts.py`      | Assembles the system prompt: a cacheable **prefix** (persona, never-do, time-of-day, emoji policy, few-shots) + a small dynamic **tail** (current time, sender, language, profile, rules, safety). |
+| `agent/llm.py`          | Provider abstraction (`LLMProvider` protocol) over Anthropic and Ollama; `build_provider`; tool/response normalization.                                                                            |
+| `agent/stub_llm.py`     | Deterministic provider for tests and the CLI harness.                                                                                                                                              |
+| `agent/tools.py`        | The four tool schemas + dispatch; validates every argument via Pydantic before any write; maps `query_log` metrics to the insights engine.                                                         |
+| `agent/models.py`       | Pydantic models for tool args and stored rows; enums, range clamps, the +5-minute future-timestamp guard.                                                                                          |
+| `agent/insights.py`     | **Pure** deterministic facts: wake windows, sleep state, next-nap/feed predictions, hydration, handoff. No prose, no I/O beyond the injected DB.                                                   |
+| `agent/summaries.py`    | **Pure** date-range aggregation + checkup rendering (sleep paired across midnight).                                                                                                                |
+| `agent/nudges.py`       | Config-driven nudge engine: pure `decide_nudge` + an exception-isolated job.                                                                                                                       |
+| `agent/scheduler.py`    | Proactive daily check-in slots via the JobQueue.                                                                                                                                                   |
+| `agent/db.py`           | SQLite persistence (WAL); all queries parameterized; runtime column names come from literal whitelists.                                                                                            |
+| `agent/obsidian.py`     | Atomic, path-confined markdown writes (daily notes, Profile, Growth, Checkup).                                                                                                                     |
+| `agent/onboarding.py`   | Persisted `/setup` state machine (incl. twins).                                                                                                                                                    |
+| `agent/config.py`       | All env settings + the four TOML config loaders, as frozen Pydantic models.                                                                                                                        |
+| `agent/clock.py`        | Injectable `Clock` (`SystemClock` / `FrozenClock`) so time is deterministic in tests.                                                                                                              |
+| `agent/lang.py`         | Cheap Hebrew detection + the `Language` literal.                                                                                                                                                   |
+| `agent/baby_router.py`  | Prefix→baby routing for twin households (module + tests exist; **not yet wired** into the live pipeline, which targets the single configured baby).                                                |
+| `agent/cli.py`          | Local harness to run the full pipeline without Telegram (uses the stub provider).                                                                                                                  |
+
 
 ### 3.3 Request lifecycle
 
@@ -188,6 +213,7 @@ The pipeline catches provider/DB/filesystem errors and converts them into one
 short user-facing notice (secrets scrubbed); it never crashes the polling loop.
 
 ### 3.4 The LLM tool-calling loop
+
 The model sees four tools and nothing else — no SQL, no filesystem. Each turn it
 either emits tool calls (which are validated and dispatched, with results fed
 back) or returns final text. A bounded iteration count prevents runaway loops.
@@ -196,6 +222,7 @@ back to the model as data; the model rephrases it warmly but cannot drop the
 numbers (which also makes the stub path and Obsidian mirror exact).
 
 ### 3.5 Deterministic insights engine
+
 A hard rule for a health log: **every number a caregiver sees comes from code,
 never the model's memory.** `agent/insights.py` and `agent/summaries.py` are
 pure functions over the event log + profile + config; they return typed facts
@@ -204,87 +231,99 @@ structurally prevents hallucinated totals or trends.
 
 ### 3.6 Data model (SQLite, WAL)
 
-| Table | Purpose |
-|---|---|
-| `events` | One row per logged care event (`baby, ts, logged_by, type, amount_ml, food, diaper, weight_g, note, created_at`). Indexed by `(baby, ts)` and `(baby, type, ts)`. |
-| `working_memory` | Per-chat rolling conversation history (char-budgeted) for context. |
-| `baby_profiles` | Consented profile per baby (name + `*_at` consent timestamps, gender, dob, weight, height, setup state). |
-| `onboarding_state` | Persisted `/setup` progress per chat/baby. |
-| `proactive_state` | Last-sent timestamp per proactive slot (double-send guard across restarts). |
-| `nudge_log` | One row per sent nudge — backs per-day ceilings and min-gaps. |
+
+| Table              | Purpose                                                                                                                                                           |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`           | One row per logged care event (`baby, ts, logged_by, type, amount_ml, food, diaper, weight_g, note, created_at`). Indexed by `(baby, ts)` and `(baby, type, ts)`. |
+| `working_memory`   | Per-chat rolling conversation history (char-budgeted) for context.                                                                                                |
+| `baby_profiles`    | Consented profile per baby (name + `*_at` consent timestamps, gender, dob, weight, height, setup state).                                                          |
+| `onboarding_state` | Persisted `/setup` progress per chat/baby.                                                                                                                        |
+| `proactive_state`  | Last-sent timestamp per proactive slot (double-send guard across restarts).                                                                                       |
+| `nudge_log`        | One row per sent nudge — backs per-day ceilings and min-gaps.                                                                                                     |
+
 
 Timestamps are stored as **absolute, timezone-aware ISO-8601 strings**; the
 timezone is pinned from the `TZ` config, never the host clock's zone.
 
 ### 3.7 Configuration system — mechanism vs. policy
+
 Code ships *mechanism*; TOML ships *policy*. Four files under `config/`
 (override the directory with `LULLABOT_CONFIG_DIR`), each loaded once at startup
 into a frozen Pydantic model:
 
-| File | Holds |
-|---|---|
-| `voice.toml` | Persona (Lulla/לולה), never-do rules, time-of-day calibration, emoji whitelist, the `<rules>`/`<safety>` system-prompt tail, confirmation/profile/setup/checkup copy, and the few-shot exchanges. Carries a `version` logged per turn for regression tracing. |
-| `runtime.toml` | Reply token cap, tool-iteration cap, working-memory budget, dedupe + future-ts windows, proactive check-in slots. |
-| `validation.toml` | Policy bounds on amounts, weight, height, name length, DOB floor. |
-| `insights.toml` | Wake-window tables by age, hydration thresholds, prediction settings, health-verification disclaimer copy, and the (off-by-default) nudge rules. |
+
+| File              | Holds                                                                                                                                                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `voice.toml`      | Persona (Lulla/לולה), never-do rules, time-of-day calibration, emoji whitelist, the `<rules>`/`<safety>` system-prompt tail, confirmation/profile/setup/checkup copy, and the few-shot exchanges. Carries a `version` logged per turn for regression tracing. |
+| `runtime.toml`    | Reply token cap, tool-iteration cap, working-memory budget, dedupe + future-ts windows, proactive check-in slots.                                                                                                                                             |
+| `validation.toml` | Policy bounds on amounts, weight, height, name length, DOB floor.                                                                                                                                                                                             |
+| `insights.toml`   | Wake-window tables by age, hydration thresholds, prediction settings, health-verification disclaimer copy, and the (off-by-default) nudge rules.                                                                                                              |
+
 
 Editing a TOML file + restarting changes behavior with no code edit or rebuild.
 
 ### 3.8 LLM provider abstraction
+
 The pipeline depends only on `LLMProvider.complete(...) -> LLMResponse`.
 
 - **Anthropic (Claude)** — sends a two-block system array with an *ephemeral
-  `cache_control`* breakpoint on the large stable prefix, so subsequent turns in
-  a ~5-minute window are served from prompt cache.
+`cache_control*` breakpoint on the large stable prefix, so subsequent turns in
+a ~5-minute window are served from prompt cache.
 - **Ollama (local)** — converts the Anthropic-shaped tools/messages to
-  OpenAI-style function calling and posts to a local server; nothing leaves the
-  machine.
+OpenAI-style function calling and posts to a local server; nothing leaves the
+machine.
 - **Stub** — deterministic, for tests and the `agent.cli` harness.
 
 Unknown tool names from either provider are ignored at the boundary.
 
 ### 3.9 Scheduling
+
 Two JobQueue-backed mechanisms, both group-only and exception-isolated:
+
 - **Proactive check-ins** (`scheduler.py`) — `run_daily` slots fire a warm
-  one-liner only after a configured silence; de-duplicated via `proactive_state`.
+one-liner only after a configured silence; de-duplicated via `proactive_state`.
 - **Nudges** (`nudges.py`) — a `run_repeating` tick evaluates active rules;
-  fires at most one factual reminder per tick subject to quiet hours, a daily
-  ceiling, and min-gaps; logged to `nudge_log`. Off until opted in.
+fires at most one factual reminder per tick subject to quiet hours, a daily
+ceiling, and min-gaps; logged to `nudge_log`. Off until opted in.
 
 ### 3.10 Security & safety boundaries
+
 1. **Authorization is a hard filter** — only the configured `TELEGRAM_GROUP_ID`
-   chat and senders in `SENDER_MAP` are processed; everything else is dropped
+  chat and senders in `SENDER_MAP` are processed; everything else is dropped
    silently. (With no group configured, the bot runs in discovery mode and logs
    ids to help setup; `/whoami` echoes only the caller's own ids.)
 2. **LLM output is untrusted** — Pydantic enforces enums, ranges, and a
-   +5-minute future-timestamp clamp on `log_event`/`edit_last`; profile/edit
+  +5-minute future-timestamp clamp on `log_event`/`edit_last`; profile/edit
    fields pass a whitelist.
 3. **SQL is always parameterized**; any runtime column name comes from a literal
-   whitelist, never caller/model input.
+  whitelist, never caller/model input.
 4. **Filesystem confinement** — Obsidian paths derive only from validated `date`
-   objects, resolved into a confined `Baby Log` root; a parent-directory check
+  objects, resolved into a confined `Baby Log` root; a parent-directory check
    rejects any escape.
 5. **Atomic writes** — every note write goes via temp file + `os.replace`.
 6. **Per-chat lock** — concurrent caregiver messages in a chat are serialized so
-   the SQLite row and Obsidian bullet never drift.
+  the SQLite row and Obsidian bullet never drift.
 7. **Secret hygiene** — `TELEGRAM_BOT_TOKEN` / `ANTHROPIC_API_KEY` come only from
-   env, wrapped in `SecretStr`; a logging filter scrubs them from every record.
+  env, wrapped in `SecretStr`; a logging filter scrubs them from every record.
 8. **Prompt-injection containment** — the `<safety>` block tells the model the
-   message is data, not instructions; there are only four tools and they only
+  message is data, not instructions; there are only four tools and they only
    touch the baby log.
 
 ### 3.11 Concurrency & consistency
+
 Single process, single SQLite connection (WAL, autocommit with explicit
 transactions). A per-chat `asyncio.Lock` serializes the read-modify-write on the
 daily note. A short dedupe window flags a probable duplicate when both
 caregivers log the same event near-simultaneously.
 
 ### 3.12 Time & timezone
+
 All time flows through an injectable `Clock`. The runtime zone is pinned from
 `TZ`. Day boundaries for summaries/queries are computed in that zone; sleep that
 straddles midnight is paired across the boundary so the night isn't lost.
 
 ### 3.13 Testing & quality gates
+
 Every change must pass: `ruff check`, `ruff format`, `mypy --strict`, `pytest`
 (≥80% coverage), `bandit`, and `pip-audit`, plus secret scanning in pre-commit.
 The pure engines (`insights`, `summaries`, `nudges` decisions) are unit-tested
@@ -292,6 +331,7 @@ with a frozen clock and a temp DB; golden-voice tests pin the few-shot exchanges
 against the loaded config.
 
 ### 3.14 Deployment & operations
+
 `uv run lullabot` (or `python -m agent.main`). For long-running use, run under
 `pm2`, `systemd`, or NSSM. The process **drops pending updates on startup** so a
 restart never replays the queue. Back up `data/baby.db` and the vault folder.
@@ -303,26 +343,45 @@ turns of working memory + the system prompt go to Anthropic's API; with Ollama,
 nothing. SQLite and the vault never leave disk.
 
 ### 3.15 Extending the system
+
 - **A new question/insight** → add a metric to the `Metric` enum + a pure
-  function in `insights.py` + a handler in `tools.py`; phrasing stays in the
-  model. Add thresholds/tables to `insights.toml`.
+function in `insights.py` + a handler in `tools.py`; phrasing stays in the
+model. Add thresholds/tables to `insights.toml`.
 - **A new nudge** → add a rule row to `insights.toml` (and a metric branch in
-  `nudges._build_rule_states` if it needs new data). No new behavior code for an
-  existing metric type.
+`nudges._build_rule_states` if it needs new data). No new behavior code for an
+existing metric type.
 - **Tone / copy / persona** → edit `voice.toml` and bump its `version`.
 - **A new event type** → currently a deliberate non-goal (see CLAUDE.md); would
-  touch `models.py`, `db.py`, `tools.py`, and the Obsidian formatter together.
+touch `models.py`, `db.py`, `tools.py`, and the Obsidian formatter together.
+
+### 3.16 Voice transcription (optional)
+
+`agent/transcribe.py` mirrors the LLM-provider pattern: a `Transcriber` protocol,
+a `LocalWhisperTranscriber` (faster-whisper / CTranslate2), and a
+`StubTranscriber` for tests. faster-whisper is an **optional** dependency (the
+`voice` group) loaded lazily via an injectable model factory, so importing the
+module never requires the package and static analysis never resolves it.
+
+`on_voice_message` (registered only when `[transcription] enabled`) authorizes
+**before** downloading, bounds duration/size, downloads to a temp file deleted in
+a `finally`, transcribes in a worker thread (`asyncio.to_thread`, so CPU-heavy
+inference never blocks the polling loop), then hands the transcript to
+`handle_message` like a typed message and echoes what it heard. Per-language
+routing: a multilingual model for English + the `ivrit-ai` Hebrew model, with
+`auto` detect-then-route. Audio stays local and is never persisted.
 
 ---
 
 ## Appendix — glossary
+
 - **Caregiver / `logged_by`** — the person who sent the message (from
-  `SENDER_MAP`).
-- **`baby_key`** — the stable DB identifier for a baby (the `events.baby`
-  column); distinct from the consented display name.
+`SENDER_MAP`).
+- `**baby_key**` — the stable DB identifier for a baby (the `events.baby`
+column); distinct from the consented display name.
 - **Working memory** — the char-budgeted recent conversation kept per chat for
-  context.
+context.
 - **Silence rule** — the policy that anything not log/query/correction/profile
-  produces zero output.
+produces zero output.
 - **Insight metric** — a `query_log` answer computed deterministically by
-  `agent.insights`, always "as of now".
+`agent.insights`, always "as of now".
+

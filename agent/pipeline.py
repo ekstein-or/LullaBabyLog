@@ -35,6 +35,7 @@ from agent.llm import LLMError, LLMProvider, LLMResponse, ToolCall
 from agent.obsidian import ObsidianWriter
 from agent.prompts import PromptContext, ReplyLanguage, build_system_prompt
 from agent.tools import TOOL_SCHEMAS, ToolContext, ToolResult, dispatch_tool
+from agent.transcribe import Transcriber
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,8 @@ class PipelineDeps:
     voice: VoiceConfig = field(default_factory=load_voice)
     runtime: RuntimeConfig = field(default_factory=load_runtime)
     insights: InsightsConfig = field(default_factory=load_insights)
+    # Voice-note transcriber; None when transcription is disabled in config.
+    transcriber: Transcriber | None = None
     # PRD §2 mandates serial per-chat processing. A per-chat asyncio lock
     # prevents two concurrent caregivers from racing the read-modify-write
     # on the daily Obsidian note (and silently dropping an event).

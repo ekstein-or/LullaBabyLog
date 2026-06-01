@@ -312,6 +312,19 @@ class ProfileViewByLang(BaseModel):
     he: ProfileViewCopy
 
 
+class VoiceInputCopy(BaseModel):
+    """Copy for voice-note handling. ``heard_prefix`` is language-neutral (it
+    just quotes the transcript); the failure lines are per-language."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    heard_prefix: str = '🎙 "{transcript}"'
+    failed_en: str = "Couldn't make out that voice note — try again, or type it?"
+    failed_he: str = "לא הצלחתי להבין את ההקלטה — אפשר לנסות שוב או לכתוב?"
+    too_long_en: str = "That voice note's a bit long for me — a shorter one, or type it?"
+    too_long_he: str = "ההקלטה קצת ארוכה לי — אפשר קצרה יותר, או לכתוב?"
+
+
 class VoiceConfig(BaseModel):
     """Persona, never-do rules, few-shot exchanges, and confirmation seeds."""
 
@@ -332,6 +345,7 @@ class VoiceConfig(BaseModel):
     setup: SetupCopyByLang
     profile_view: ProfileViewByLang
     checkup: CheckupByLang = Field(default_factory=CheckupByLang)
+    voice_input: VoiceInputCopy = Field(default_factory=VoiceInputCopy)
 
     @field_validator("version")
     @classmethod
@@ -391,6 +405,26 @@ class ProactiveConfig(BaseModel):
         return value
 
 
+class TranscriptionConfig(BaseModel):
+    """Voice-note speech-to-text settings (local Whisper via faster-whisper).
+
+    Per-language models: a multilingual model for English and a Hebrew-finetuned
+    model (ivrit-ai, CTranslate2). Off until the operator installs the optional
+    ``voice`` dependency group and flips ``enabled``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    language: Literal["auto", "en", "he"] = "auto"
+    model_en: str = "small"
+    model_he: str = "ivrit-ai/whisper-large-v3-turbo-ct2"
+    device: str = "cpu"
+    compute_type: str = "int8"
+    max_duration_seconds: int = Field(default=120, gt=0, le=3600)
+    max_file_bytes: int = Field(default=10_000_000, gt=0)
+
+
 class RuntimeConfig(BaseModel):
     """Pipeline/orchestration knobs that do not affect the bot's voice."""
 
@@ -405,6 +439,7 @@ class RuntimeConfig(BaseModel):
     proactive: ProactiveConfig = Field(
         default_factory=lambda: ProactiveConfig(silence_hours=12, dedup_hours=18)
     )
+    transcription: TranscriptionConfig = Field(default_factory=TranscriptionConfig)
 
 
 class ValidationConfig(BaseModel):

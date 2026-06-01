@@ -7,6 +7,7 @@ records whether it was called and what it received.
 
 from __future__ import annotations
 
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,9 @@ from agent.telegram_bot import (
     on_help,
     on_start,
     on_text_message,
+    on_voice_message,
 )
+from agent.transcribe import StubTranscriber, TranscriptionError
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
@@ -381,3 +384,122 @@ async def test_checkup_rejected_for_unauthorized(deps: PipelineDeps) -> None:
     update, ctx = _make_update_ctx(chat_id=999, user_id=22222222, text="/checkup", deps=deps)
     await on_checkup(update, ctx)
     update.effective_message.reply_text.assert_not_awaited()
+
+
+# --- voice notes -----------------------------------------------------------
+
+
+def _voice_update_ctx(
+    *,
+    chat_id: int,
+    user_id: int,
+    deps: PipelineDeps,
+    duration: int = 3,
+    file_size: int | None = 2000,
+) -> tuple[Any, Any]:
+    update, ctx = _make_update_ctx(chat_id=chat_id, user_id=user_id, deps=deps)
+    update.effective_message.text = None
+    voice = AsyncMock()
+    voice.file_id = "voice-123"
+    voice.duration = duration
+    voice.file_size = file_size
+    update.effective_message.voice = voice
+    update.effective_message.chat = update.effective_chat
+    tg_file = AsyncMock()
+    tg_file.download_to_drive = AsyncMock()
+    ctx.bot.get_file = AsyncMock(return_value=tg_file)
+    return update, ctx
+
+
+def _voice_deps(deps: PipelineDeps, transcript: str) -> PipelineDeps:
+    deps.transcriber = StubTranscriber(transcript)
+    return deps
+
+
+async def test_voice_note_transcribes_logs_and_echoes(deps: PipelineDeps) -> None:
+    deps.transcriber = StubTranscriber("fed him 130ml just now")
+    update, ctx = _voice_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps)
+    await on_voice_message(update, ctx)
+    ctx.bot.get_file.assert_awaited_once()
+    update.effective_message.reply_text.assert_awaited_once()
+    sent = update.effective_message.reply_text.call_args.args[0]
+    assert "fed him 130ml just now" in sent  # transcript echoed
+    assert "130 ml" in sent  # plus the normal confirmation
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+
+
+async def test_voice_unauthorized_does_not_download(deps: PipelineDeps) -> None:
+    deps = _voice_deps(deps, "fed him 130ml")
+    update, ctx = _voice_update_ctx(chat_id=999, user_id=22222222, deps=deps)
+    await on_voice_message(update, ctx)
+    ctx.bot.get_file.assert_not_called()
+    update.effective_message.reply_text.assert_not_called()
+
+
+async def test_voice_too_long_rejected_without_download(deps: PipelineDeps) -> None:
+    deps = _voice_deps(deps, "fed him 130ml")
+    update, ctx = _voice_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps, duration=99999
+    )
+    await on_voice_message(update, ctx)
+    ctx.bot.get_file.assert_not_called()
+    update.effective_message.reply_text.assert_awaited_once()
+    assert "long" in update.effective_message.reply_text.call_args.args[0].lower()
+
+
+async def test_voice_empty_transcript_replies_failed(deps: PipelineDeps) -> None:
+    deps = _voice_deps(deps, "   ")  # blank transcription
+    update, ctx = _voice_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps)
+    await on_voice_message(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once()
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+
+
+async def test_voice_disabled_no_op(deps: PipelineDeps) -> None:
+    deps.transcriber = None  # feature off
+    update, ctx = _voice_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps)
+    await on_voice_message(update, ctx)
+    update.effective_message.reply_text.assert_not_called()
+
+
+async def test_voice_oversize_after_download_rejected(deps: PipelineDeps) -> None:
+    # Telegram omitted file_size; the size cap must still hold post-download.
+    deps.transcriber = StubTranscriber("fed him 130ml")
+    small = deps.runtime.transcription.model_copy(update={"max_file_bytes": 10})
+    deps.runtime = deps.runtime.model_copy(update={"transcription": small})
+    update, ctx = _voice_update_ctx(
+        chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps, file_size=None
+    )
+
+    async def _write_big(custom_path: str | None = None) -> None:
+        assert custom_path is not None
+        Path(custom_path).write_bytes(b"x" * 100)
+
+    ctx.bot.get_file.return_value.download_to_drive = AsyncMock(side_effect=_write_big)
+    await on_voice_message(update, ctx)
+    update.effective_message.reply_text.assert_awaited_once()
+    assert "long" in update.effective_message.reply_text.call_args.args[0].lower()
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+
+
+async def test_voice_temp_file_cleaned_on_error(
+    deps: PipelineDeps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Raising:
+        async def transcribe(self, audio_path: Path, *, language_hint: str | None = None) -> str:
+            raise TranscriptionError("boom")
+
+    deps.transcriber = _Raising()
+    created: list[str] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def _fake_mkstemp(**_kw: object) -> tuple[int, str]:
+        fd, path = real_mkstemp(prefix="lullabot-voice-", suffix=".ogg", dir=tmp_path)
+        created.append(path)
+        return fd, path
+
+    monkeypatch.setattr(tempfile, "mkstemp", _fake_mkstemp)
+    update, ctx = _voice_update_ctx(chat_id=ALLOWED_GROUP, user_id=22222222, deps=deps)
+    await on_voice_message(update, ctx)
+    assert created and not Path(created[0]).exists()  # temp audio removed on error
+    update.effective_message.reply_text.assert_awaited_once()  # failed copy

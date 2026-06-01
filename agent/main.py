@@ -20,6 +20,7 @@ from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
 from agent.scheduler import register_proactive_jobs
 from agent.telegram_bot import build_application
+from agent.transcribe import build_transcriber
 
 logger = logging.getLogger("agent.main")
 
@@ -94,6 +95,7 @@ def build_deps(settings: Settings) -> PipelineDeps:
         voice=voice,
         runtime=runtime,
         insights=insights,
+        transcriber=build_transcriber(runtime.transcription),
     )
 
 

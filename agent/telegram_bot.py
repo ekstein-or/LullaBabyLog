@@ -10,9 +10,13 @@ message content).
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from telegram import Update
@@ -31,6 +35,7 @@ from agent.lang import looks_hebrew
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
 from agent.pipeline import PipelineDeps, handle_message
 from agent.summaries import build_checkup, render_checkup
+from agent.transcribe import TranscriptionError
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +162,127 @@ def _log_unauthorized(deps: PipelineDeps, chat: Any, user: Any, decision: AuthDe
         chat.id,
         user.id,
     )
+
+
+def _chat_language(deps: PipelineDeps, chat_id: int) -> str:
+    """Best-effort language for messages that have no text of their own yet
+    (e.g. a transcription failure). Peeks the chat's most recent message."""
+    raw = deps.db.load_working_memory(chat_id, n_turns=1)
+    if not raw:
+        return "en"
+    return "he" if looks_hebrew(raw[-1][1]) else "en"
+
+
+async def on_voice_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Transcribe a voice note locally, then run it through the text pipeline.
+
+    Registered only when transcription is enabled. Authorizes BEFORE downloading
+    any audio; bounds duration/size; deletes the temp audio in a finally; echoes
+    what it heard alongside the normal confirmation. Audio is never persisted.
+    """
+    deps = _deps_from_ctx(ctx)
+    if deps is None or deps.transcriber is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None or message.voice is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        _log_unauthorized(deps, chat, user, decision)
+        return
+
+    voice = message.voice
+    cfg = deps.runtime.transcription
+    copy = deps.voice.voice_input
+    lang = _chat_language(deps, chat.id)
+    too_long = copy.too_long_he if lang == "he" else copy.too_long_en
+    failed = copy.failed_he if lang == "he" else copy.failed_en
+
+    duration_s = _voice_duration_seconds(voice.duration)
+    if (duration_s > cfg.max_duration_seconds) or (
+        voice.file_size is not None and voice.file_size > cfg.max_file_bytes
+    ):
+        await _safe_reply(message, too_long, source="voice")
+        return
+
+    with contextlib.suppress(TelegramError):
+        await ctx.bot.send_chat_action(chat.id, ChatAction.TYPING)
+
+    transcript = await _download_and_transcribe(deps, ctx, voice.file_id)
+    if transcript is None or not transcript.strip():
+        # None = oversized on disk (Telegram may omit file_size, so the
+        # pre-download cap can't always catch it); "" = download/transcribe
+        # failure or a blank note.
+        await _safe_reply(message, too_long if transcript is None else failed, source="voice")
+        return
+
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=f"[voice] {transcript}")
+    try:
+        reply = await handle_message(chat_id=chat.id, user_id=user.id, text=transcript, deps=deps)
+    except Exception:
+        logger.exception("pipeline crashed on voice transcript")
+        reply = deps.voice.error_reply
+
+    if not reply:
+        # Transcribed fine but the note was chatter — stay silent, like typed chatter.
+        log_outbound(chat_id=chat.id, source="voice", text="(silent)")
+        return
+    final = f"{copy.heard_prefix.format(transcript=transcript)}\n\n{reply}"
+    await _safe_reply(message, final, source="voice")
+
+
+async def _download_and_transcribe(
+    deps: PipelineDeps, ctx: ContextTypes.DEFAULT_TYPE, file_id: str
+) -> str | None:
+    """Download the voice file to a temp path, transcribe, always clean up.
+
+    Returns the transcript, ``""`` on download/transcription failure, or ``None``
+    if the downloaded file exceeds the configured size cap (the size guarantee is
+    enforced here too, since Telegram may not report ``file_size`` up front).
+    """
+    assert deps.transcriber is not None
+    max_bytes = deps.runtime.transcription.max_file_bytes
+    fd, tmp_path = tempfile.mkstemp(prefix="lullabot-voice-", suffix=".ogg")
+    os.close(fd)
+    try:
+        tg_file = await ctx.bot.get_file(file_id)
+        await tg_file.download_to_drive(custom_path=tmp_path)
+        if os.path.getsize(tmp_path) > max_bytes:
+            logger.warning("voice note exceeds max_file_bytes after download; rejecting")
+            return None
+        return await deps.transcriber.transcribe(Path(tmp_path), language_hint=None)
+    except TranscriptionError:
+        logger.warning("voice transcription failed")
+        return ""
+    except TelegramError:
+        logger.exception("voice download failed")
+        return ""
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp_path)
+
+
+def _voice_duration_seconds(duration: Any) -> int:
+    """Voice duration in seconds. PTB may give an int or a timedelta."""
+    if isinstance(duration, timedelta):
+        return int(duration.total_seconds())
+    return int(duration) if duration else 0
+
+
+async def _safe_reply(message: Any, text: str, *, source: str) -> None:
+    log_outbound(chat_id=getattr(message.chat, "id", 0), source=source, text=text)
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("%s reply failed", source)
 
 
 async def _maybe_handle_onboarding(deps: PipelineDeps, message: Any, chat_id: int) -> bool:
@@ -492,6 +618,10 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app.add_handler(CommandHandler("checkup", on_checkup))
     app.add_handler(CommandHandler("cancel", on_cancel))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
+    # Voice notes are only handled when transcription is enabled in config.
+    if deps.transcriber is not None:
+        app.add_handler(MessageHandler(filters.VOICE, on_voice_message))
+        logger.info("voice-note transcription enabled")
     return app
 
 
@@ -518,5 +648,6 @@ __all__ = [
     "on_setup",
     "on_start",
     "on_text_message",
+    "on_voice_message",
     "on_whoami",
 ]

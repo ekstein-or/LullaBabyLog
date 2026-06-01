@@ -58,3 +58,21 @@ hour = 20
 minute = 0
 copy_en = "Evening — how was the day? 🌇"
 copy_he = "ערב טוב — איך עבר היום? 🌇"
+
+# ---- Voice-note transcription (OFF by default) ---------------------------
+#
+# Local Whisper (faster-whisper). Install the optional deps first:
+#   uv sync --group voice
+# then set enabled = true. Per-language models: a multilingual model for
+# English and a Hebrew-finetuned ivrit-ai model (CTranslate2 — loads directly
+# in faster-whisper). Audio is transcribed locally and never persisted.
+
+[transcription]
+enabled = false
+language = "auto"        # auto | en | he
+model_en = "small"       # tiny | base | small | medium | large-v3 | <HF id>
+model_he = "ivrit-ai/whisper-large-v3-turbo-ct2"
+device = "cpu"           # cpu | cuda
+compute_type = "int8"    # int8 | int8_float16 | float16 | ...
+max_duration_seconds = 120
+max_file_bytes = 10000000

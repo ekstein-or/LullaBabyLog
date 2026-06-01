@@ -76,8 +76,11 @@ change per commit. Full command reference lives in
 
 ## Out of scope (v1)
 
-Medical/percentile analysis, multi-baby UI, voice/image parsing, web
+Medical/percentile analysis, multi-baby UI, image parsing, web
 dashboard. Schema may *allow* multi-baby later; build no UI for it.
+(Voice-note transcription IS supported, opt-in and off by default — local
+Whisper via the `voice` dependency group; see `config/runtime.toml`
+`[transcription]`.)
 
 ## When in doubt
 
