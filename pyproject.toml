@@ -3,12 +3,12 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "lullabot"
+name = "lullababylog"
 version = "0.1.0"
 description = "Local self-hosted Telegram bot for logging baby-care events."
 requires-python = ">=3.13"
 license = { text = "Apache-2.0" }
-authors = [{ name = "LullaBot contributors" }]
+authors = [{ name = "LullaBabyLog contributors" }]
 dependencies = [
   "python-telegram-bot[job-queue]==22.7",
   "anthropic==0.104.1",
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-lullabot = "agent.main:main"
+lullababylog = "agent.main:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["agent"]

@@ -1,4 +1,4 @@
-# LullaBot validation policy.
+# LullaBabyLog validation policy.
 #
 # Range clamps for the LLM tool-argument validators. These are policy
 # decisions ("what's a plausible feed?"), not invariants. Edit freely.

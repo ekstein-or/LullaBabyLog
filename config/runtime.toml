@@ -1,4 +1,4 @@
-# LullaBot runtime configuration.
+# LullaBabyLog runtime configuration.
 #
 # Behavioral knobs that change how the pipeline orchestrates calls but do
 # not affect the bot's voice. Editing these does not require restarting

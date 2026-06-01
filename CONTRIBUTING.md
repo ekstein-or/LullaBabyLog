@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest! LullaBot is small and opinionated; we want it to
+Thanks for your interest! LullaBabyLog is small and opinionated; we want it to
 stay readable and trustworthy. This is an open-source project that handles
 a baby's health log — a stranger should be able to read the code, trust it,
 run it, and contribute without surprises.

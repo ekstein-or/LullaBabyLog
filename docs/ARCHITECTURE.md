@@ -1,6 +1,6 @@
-# LullaBot — Product & System Design
+# LullaBabyLog — Product & System Design
 
-This document explains **what LullaBot is** (product overview), **what it can
+This document explains **what LullaBabyLog is** (product overview), **what it can
 do** (capabilities), and **how it is built** (system design). It reflects the
 codebase as of voice `2.6` / the v2 merge.
 
@@ -13,7 +13,7 @@ contract see [CLAUDE.md](../CLAUDE.md); for the v2 roadmap see
 
 ## 1. Product overview
 
-**LullaBot is a local, self-hosted Telegram bot that lets two caregivers log a
+**LullaBabyLog is a local, self-hosted Telegram bot that lets two caregivers log a
 newborn's care in plain language and get gentle, factual answers back.** A
 parent types *"fed her 120ml at 3pm"* or *"wet diaper"* into a private Telegram
 group; the bot turns that into a structured, validated event, stores it in
@@ -34,7 +34,7 @@ center), who want a frictionless shared log they fully own.
 
 Mainstream baby-tracking apps are tap-through forms that are hard to use
 one-handed at 3am, get multi-caregiver sync wrong, and amplify anxiety by
-flagging deviations from "normal." LullaBot's three structural advantages:
+flagging deviations from "normal." LullaBabyLog's three structural advantages:
 
 1. **Zero-friction input** — natural language (and natural-language *output*),
   not forms.
@@ -332,7 +332,7 @@ against the loaded config.
 
 ### 3.14 Deployment & operations
 
-`uv run lullabot` (or `python -m agent.main`). For long-running use, run under
+`uv run lullababylog` (or `python -m agent.main`). For long-running use, run under
 `pm2`, `systemd`, or NSSM. The process **drops pending updates on startup** so a
 restart never replays the queue. Back up `data/baby.db` and the vault folder.
 Voice/persona and prompt changes take effect on **restart** (the prompt is built

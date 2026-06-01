@@ -1,4 +1,4 @@
-# LullaBot insights configuration.
+# LullaBabyLog insights configuration.
 #
 # Policy knobs for the deterministic insights engine (agent/insights.py):
 # wake-window tables by age, hydration thresholds, prediction settings,

@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="lullabot-cli")
+    parser = argparse.ArgumentParser(prog="lullababylog-cli")
     parser.add_argument(
         "--provider",
         choices=("stub", "claude", "ollama"),
@@ -197,7 +197,7 @@ def _print_reply(reply: str) -> None:
 
 
 async def _repl(deps: PipelineDeps, chat_id: int, user_id: int) -> None:
-    print("LullaBot CLI — type your messages, Ctrl-D / Ctrl-C to exit.")
+    print("LullaBabyLog CLI — type your messages, Ctrl-D / Ctrl-C to exit.")
     while True:
         try:
             line = input("you> ")

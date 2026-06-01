@@ -1,9 +1,9 @@
-# LullaBot
+# LullaBabyLog
 
 **Local, self-hosted Telegram bot that logs baby-care events in plain language for two caregivers in a group chat.** Natural-language in → structured event out → SQLite + a human-readable Obsidian daily note. Stays silent on chatter.
 
 > **⚠ Unofficial. Not medical advice. Not a substitute for professional care.**
-> LullaBot is a logging tool. Treat its outputs as your own notes.
+> LullaBabyLog is a logging tool. Treat its outputs as your own notes.
 
 ---
 
@@ -13,16 +13,16 @@ Either parent types in the configured Telegram group:
 
 ```
 Mom: just fed him 130ml at 14:15
-LullaBot: ✓ Feed 130ml formula at 14:15 — Mom
+LullaBabyLog: ✓ Feed 130ml formula at 14:15 — Mom
 
 Dad: how much did he eat today?
-LullaBot: 250ml across 2 feeds on 2026-05-28
+LullaBabyLog: 250ml across 2 feeds on 2026-05-28
 
 Mom: actually that was 100
-LullaBot: ✓ updated 14:15 feed: amount_ml 130 → 100
+LullaBabyLog: ✓ updated 14:15 feed: amount_ml 130 → 100
 
 Dad: he's so cute
-LullaBot: (silent)
+LullaBabyLog: (silent)
 ```
 
 Each logged event becomes a row in `data/baby.db` AND a bullet in the matching
@@ -70,7 +70,7 @@ The full product & system design — overview, capabilities, component map, data
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # if you don't have uv
 git clone <your-fork>
-cd LullaBot
+cd LullaBabyLog
 uv sync                # creates .venv, installs runtime + dev groups from uv.lock
 ```
 
@@ -79,7 +79,7 @@ That single command creates `.venv/`, installs every dependency at the version l
 **With `pip` (fallback, requires pip 25.1+ for [PEP 735](https://peps.python.org/pep-0735/) dependency groups):**
 ```bash
 git clone <your-fork>
-cd LullaBot
+cd LullaBabyLog
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .                  # runtime deps
@@ -128,10 +128,10 @@ Required:
 
 ```bash
 # With uv (no venv activation needed):
-uv run lullabot
+uv run lullababylog
 
 # Or with the venv activated:
-lullabot          # console script installed by pip/uv
+lullababylog          # console script installed by pip/uv
 python -m agent.main
 ```
 
@@ -142,7 +142,7 @@ For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process
 | What | Command |
 |---|---|
 | Install / refresh the env | `uv sync` |
-| Run the bot | `uv run lullabot` |
+| Run the bot | `uv run lullababylog` |
 | CLI harness, one-off | `uv run python -m agent.cli --provider stub --once 'fed 130ml'` |
 | Tests | `uv run pytest -q` |
 | Lint + format check | `uv run ruff check . && uv run ruff format --check .` |
@@ -159,7 +159,7 @@ For a long-running deployment use `pm2`, systemd, or NSSM (Windows). The process
 
 ## Voice notes (optional)
 
-LullaBot can transcribe Telegram **voice notes** locally and run the transcript
+LullaBabyLog can transcribe Telegram **voice notes** locally and run the transcript
 through the same pipeline — so *"fed her 120 at 3"* spoken works like typing it.
 It's **off by default**. Two engines (set `[transcription] engine` in
 `config/runtime.toml`); both transcribe locally and use the open-source
@@ -198,7 +198,7 @@ is obvious and fixable with the normal `actually 100` correction.
 - **Ollama provider:** nothing. Everything stays local.
 - **Voice notes:** transcribed **locally** (faster-whisper); the audio never leaves your disk and is deleted right after transcription. Only the resulting text follows the same path as a typed message.
 
-SQLite and the vault never leave your disk. Back up `data/baby.db` and your vault folder; LullaBot does not auto-upload anything.
+SQLite and the vault never leave your disk. Back up `data/baby.db` and your vault folder; LullaBabyLog does not auto-upload anything.
 
 Hebrew transcription uses an [ivrit-ai](https://huggingface.co/ivrit-ai) model — if you rely on it, please credit their work (Marmor et al., *Building an Accurate Open-Source Hebrew ASR System through Crowdsourcing*, Interspeech 2025).
 
@@ -247,7 +247,7 @@ A pre-commit hook is included; install it with `uv run pre-commit install`.
 
 ## Security boundaries (briefly)
 
-LullaBot is open source and handles family health data; the threat model lives in [SECURITY.md](SECURITY.md). In short:
+LullaBabyLog is open source and handles family health data; the threat model lives in [SECURITY.md](SECURITY.md). In short:
 
 1. **Authorization filter** — only `TELEGRAM_GROUP_ID` chat + `SENDER_MAP` senders are processed; everything else is dropped silently.
 2. **LLM output is untrusted** — Pydantic models enforce enums, ranges, and a +5-minute future-ts clamp on both `log_event` and `edit_last`.
