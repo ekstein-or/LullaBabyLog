@@ -635,3 +635,16 @@ naps = "שינות"
 sleep = "שינה"
 none_logged = "לא תועד דבר בתקופה הזו."
 disclaimer = "סיכום מהיומן, לא הערכה רפואית — רופא/ת הילדים מפרש/ת אותו."
+
+# ---- Voice-note copy -----------------------------------------------------
+#
+# heard_prefix just quotes back the transcript (language-neutral) so a
+# mis-hear is visible and fixable with the normal "actually 100" correction.
+# The failure lines are per-language.
+
+[voice_input]
+heard_prefix = '🎙 "{transcript}"'
+failed_en = "Couldn't make out that voice note — try again, or type it?"
+failed_he = "לא הצלחתי להבין את ההקלטה — אפשר לנסות שוב או לכתוב?"
+too_long_en = "That voice note's a bit long for me — a shorter one, or type it?"
+too_long_he = "ההקלטה קצת ארוכה לי — אפשר קצרה יותר, או לכתוב?"

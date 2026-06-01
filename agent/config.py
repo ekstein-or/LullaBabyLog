@@ -312,6 +312,19 @@ class ProfileViewByLang(BaseModel):
     he: ProfileViewCopy
 
 
+class VoiceInputCopy(BaseModel):
+    """Copy for voice-note handling. ``heard_prefix`` is language-neutral (it
+    just quotes the transcript); the failure lines are per-language."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    heard_prefix: str = '🎙 "{transcript}"'
+    failed_en: str = "Couldn't make out that voice note — try again, or type it?"
+    failed_he: str = "לא הצלחתי להבין את ההקלטה — אפשר לנסות שוב או לכתוב?"
+    too_long_en: str = "That voice note's a bit long for me — a shorter one, or type it?"
+    too_long_he: str = "ההקלטה קצת ארוכה לי — אפשר קצרה יותר, או לכתוב?"
+
+
 class VoiceConfig(BaseModel):
     """Persona, never-do rules, few-shot exchanges, and confirmation seeds."""
 
@@ -332,6 +345,7 @@ class VoiceConfig(BaseModel):
     setup: SetupCopyByLang
     profile_view: ProfileViewByLang
     checkup: CheckupByLang = Field(default_factory=CheckupByLang)
+    voice_input: VoiceInputCopy = Field(default_factory=VoiceInputCopy)
 
     @field_validator("version")
     @classmethod
