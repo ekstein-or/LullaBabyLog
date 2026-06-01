@@ -52,7 +52,7 @@ Telegram group ⇄ python-telegram-bot (long polling)
 - `query_log` answers derived insights too — last event, daily totals, "where are we?" handoff, time-awake, suggestive next-nap/feed, and a hydration read — all computed by a deterministic engine (`agent/insights.py`), never by the model.
 - Every tool-argument blob is validated through Pydantic before any write.
 
-Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loaded agent contract in [CLAUDE.md](CLAUDE.md); the threat model in [SECURITY.md](SECURITY.md).
+The full product & system design — overview, capabilities, component map, data model, and security boundaries — lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Engineering standards live in [CONTRIBUTING.md](CONTRIBUTING.md); the always-loaded agent contract in [CLAUDE.md](CLAUDE.md); the threat model in [SECURITY.md](SECURITY.md).
 
 ---
 
