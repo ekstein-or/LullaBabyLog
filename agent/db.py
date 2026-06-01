@@ -317,6 +317,36 @@ class Database:
             return None
         return self._clock.now() - last.ts
 
+    def recent_events(self, baby: str, type_: EventType, limit: int) -> list[StoredEvent]:
+        """The ``limit`` most recent events of ``type_``, newest first.
+
+        Used by the insights engine to average recent intervals (e.g. typical
+        gap between feeds). ``limit`` is clamped to a sane ceiling so a bad
+        caller can never ask for an unbounded scan.
+        """
+        capped = max(0, min(limit, 200))
+        if capped == 0:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE baby = ? AND type = ? ORDER BY ts DESC, id DESC LIMIT ?",
+            (baby, type_, capped),
+        ).fetchall()
+        return [_row_to_event(r) for r in rows]
+
+    def count_wet_diapers(self, baby: str, start: datetime, end: datetime) -> int:
+        """Count diapers indicating urine (``wet`` or ``both``) in ``[start, end)``.
+
+        Wet-diaper count is the hydration proxy surfaced by the insights
+        engine. ``both`` counts because it includes urine.
+        """
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM events "
+            "WHERE baby = ? AND type = 'diaper' AND diaper IN ('wet', 'both') "
+            "AND ts >= ? AND ts < ?",
+            (baby, start.isoformat(), end.isoformat()),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
     def sleep_duration(self, baby: str, day: date, tz: ZoneInfo) -> timedelta:
         events = self.daily_summary(baby, day, tz)
         total = timedelta()
