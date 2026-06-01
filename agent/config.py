@@ -391,6 +391,26 @@ class ProactiveConfig(BaseModel):
         return value
 
 
+class TranscriptionConfig(BaseModel):
+    """Voice-note speech-to-text settings (local Whisper via faster-whisper).
+
+    Per-language models: a multilingual model for English and a Hebrew-finetuned
+    model (ivrit-ai, CTranslate2). Off until the operator installs the optional
+    ``voice`` dependency group and flips ``enabled``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    language: Literal["auto", "en", "he"] = "auto"
+    model_en: str = "small"
+    model_he: str = "ivrit-ai/whisper-large-v3-turbo-ct2"
+    device: str = "cpu"
+    compute_type: str = "int8"
+    max_duration_seconds: int = Field(default=120, gt=0, le=3600)
+    max_file_bytes: int = Field(default=10_000_000, gt=0)
+
+
 class RuntimeConfig(BaseModel):
     """Pipeline/orchestration knobs that do not affect the bot's voice."""
 
@@ -405,6 +425,7 @@ class RuntimeConfig(BaseModel):
     proactive: ProactiveConfig = Field(
         default_factory=lambda: ProactiveConfig(silence_hours=12, dedup_hours=18)
     )
+    transcription: TranscriptionConfig = Field(default_factory=TranscriptionConfig)
 
 
 class ValidationConfig(BaseModel):
