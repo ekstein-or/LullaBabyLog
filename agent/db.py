@@ -302,6 +302,18 @@ class Database:
         ).fetchall()
         return [_row_to_event(r) for r in rows]
 
+    def events_in_range(self, baby: str, start: datetime, end: datetime) -> list[StoredEvent]:
+        """All events in ``[start, end)`` ordered by ts ascending.
+
+        Used by the checkup summary to pair sleep blocks across day boundaries
+        (an overnight sleep_start/sleep_end straddling midnight).
+        """
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE baby = ? AND ts >= ? AND ts < ? ORDER BY ts, id",
+            (baby, start.isoformat(), end.isoformat()),
+        ).fetchall()
+        return [_row_to_event(r) for r in rows]
+
     def feed_total_ml(self, baby: str, day: date, tz: ZoneInfo) -> float:
         start, end = _day_bounds(day, tz)
         row = self._conn.execute(

@@ -6,6 +6,32 @@ this doc reflect the operator's explicit steer (see "Guiding constraints").*
 
 ---
 
+## Implementation status (2026-06-01)
+
+Shipped on branch `feat/v2-insights-and-voice` (all behind the existing quality
+gate — ruff, `mypy --strict`, pytest ≥80% cov, bandit, pip-audit):
+
+- ✅ **Pillar A — on-demand intelligence:** `agent/insights.py` engine +
+  `query_log` metrics `handoff`, `time_awake`, `next_nap`, `next_feed`,
+  `hydration`, all config-driven via `config/insights.toml`.
+- ✅ **Pillar B — gentle nudges:** `agent/nudges.py`, off by default, fully
+  TOML-tunable (quiet hours, per-day ceiling, min-gaps, per-rule enable).
+- ✅ **Pillar C — human feel:** voice `2.5` (phrasing variation, anti-apology /
+  anti-hallucination rules, insight-query guidance, new few-shots). The typing
+  indicator was already present in `telegram_bot.py`.
+- ✅ **Pillar D — checkup export + hydration read:** `/checkup` command +
+  `agent/summaries.py`; hydration low-count escalation with an insufficient-data
+  guard so a logging gap never false-alarms.
+- ⏸️ **Deferred pending owner sign-off — distress acknowledgment (Pillar C #7):**
+  intentionally NOT shipped. It changes the bot's silence contract and brushes
+  the medical-out-of-scope boundary, so it needs an explicit go before building,
+  even off-by-default.
+- ⏸️ **Daily-note topline (Pillar D #1):** skipped — it fights the incremental
+  append design for modest value; the full daily summary is already available on
+  demand and `/checkup` covers the aggregate view.
+
+---
+
 ## 0. TL;DR
 
 LullaBot v1 is a genuinely well-built logger: tight security boundaries, Pydantic

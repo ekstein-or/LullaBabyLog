@@ -9,6 +9,7 @@ output is explicitly framed as a log summary, not a medical assessment.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date as date_cls
 from datetime import datetime, timedelta
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from agent.config import CheckupCopy
 from agent.db import Database
-from agent.models import BabyProfile
+from agent.models import BabyProfile, StoredEvent
 
 
 @dataclass(frozen=True)
@@ -45,10 +46,41 @@ class CheckupSummary:
         )
 
 
+def _sleep_and_naps_by_day(
+    events: list[StoredEvent], tz: ZoneInfo
+) -> tuple[dict[date_cls, int], dict[date_cls, int]]:
+    """Pair sleep_start→sleep_end across day boundaries.
+
+    Each completed block's duration and one nap-count are attributed to the
+    local day it *started* — so an overnight sleep (23:30 → 06:00) is counted
+    once on the night it began, not lost to two zero-duration day slices.
+    """
+    sleep_by_day: dict[date_cls, int] = defaultdict(int)
+    naps_by_day: dict[date_cls, int] = defaultdict(int)
+    current_start: datetime | None = None
+    for e in events:
+        if e.type == "sleep_start":
+            current_start = e.ts
+        elif e.type == "sleep_end" and current_start is not None:
+            day = current_start.astimezone(tz).date()
+            sleep_by_day[day] += int((e.ts - current_start).total_seconds())
+            naps_by_day[day] += 1
+            current_start = None
+    return sleep_by_day, naps_by_day
+
+
 def build_checkup(
     db: Database, baby: str, start: date_cls, end: date_cls, tz: ZoneInfo
 ) -> CheckupSummary:
     """Aggregate per-day rows for ``[start, end]`` inclusive."""
+    # Sleep is paired across the whole range (+/- a day at the edges so a block
+    # straddling a boundary is still matched) rather than sliced per calendar day.
+    span_start = datetime(start.year, start.month, start.day, tzinfo=tz) - timedelta(days=1)
+    span_end = datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=2)
+    sleep_by_day, naps_by_day = _sleep_and_naps_by_day(
+        db.events_in_range(baby, span_start, span_end), tz
+    )
+
     rows: list[DayRow] = []
     weights: list[tuple[datetime, float]] = []
     day = start
@@ -57,8 +89,6 @@ def build_checkup(
         feeds = [e for e in events if e.type == "feed"]
         wet = sum(1 for e in events if e.type == "diaper" and e.diaper in ("wet", "both"))
         dirty = sum(1 for e in events if e.type == "diaper" and e.diaper in ("dirty", "both"))
-        naps = sum(1 for e in events if e.type == "sleep_start")
-        sleep_seconds = int(db.sleep_duration(baby, day, tz).total_seconds())
         rows.append(
             DayRow(
                 day=day,
@@ -66,8 +96,8 @@ def build_checkup(
                 feed_ml=sum(e.amount_ml or 0 for e in feeds),
                 wet=wet,
                 dirty=dirty,
-                naps=naps,
-                sleep_seconds=sleep_seconds,
+                naps=naps_by_day.get(day, 0),
+                sleep_seconds=sleep_by_day.get(day, 0),
             )
         )
         for e in events:
@@ -132,7 +162,7 @@ def render_checkup(summary: CheckupSummary, profile: BabyProfile, copy: CheckupC
     if summary.weights:
         first_ts, first_g = summary.weights[0]
         last_ts, last_g = summary.weights[-1]
-        if len(summary.weights) == 1 or first_g == last_g:
+        if len(summary.weights) == 1:
             lines.append(f"{copy.weight}: {last_g / 1000:g} kg")
         else:
             lines.append(

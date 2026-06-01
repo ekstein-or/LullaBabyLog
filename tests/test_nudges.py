@@ -66,6 +66,12 @@ def test_in_quiet_hours_same_day_window() -> None:
     assert in_quiet_hours(time(15, 0), "12:00", "14:00") is False
 
 
+def test_in_quiet_hours_equal_bounds_is_always_quiet() -> None:
+    # Equal bounds fail safe: silence around the clock, never fire at 3am.
+    assert in_quiet_hours(time(14, 0), "22:00", "22:00") is True
+    assert in_quiet_hours(time(3, 0), "00:00", "00:00") is True
+
+
 # ---- decide_nudge (pure) -------------------------------------------------
 
 
@@ -152,6 +158,22 @@ def test_none_hours_skipped() -> None:
         rule_states=[_state(None)], language="en",
     )
     assert out is None
+
+
+def test_fairness_prefers_never_fired_rule() -> None:
+    # Two rules both over threshold; the recently-fired one must not starve the
+    # never-fired one. min_gap satisfied for both (A fired 2h ago, global 2h ago).
+    rule_a = _rule("hydration", metric="hours_since_wet_diaper")
+    rule_b = _rule("feed_gap", metric="hours_since_feed")
+    state_a = RuleState(rule=rule_a, hours_since=7.0, since_hhmm="08:00",
+                        last_sent=NOW - timedelta(hours=2))
+    state_b = RuleState(rule=rule_b, hours_since=7.0, since_hhmm="09:00", last_sent=None)
+    out = decide_nudge(
+        cfg=_cfg(), now=NOW, now_local=NOW, count_today=1,
+        last_any_sent=NOW - timedelta(hours=2),
+        rule_states=[state_a, state_b], language="en",
+    )
+    assert out is not None and out.rule_name == "feed_gap"
 
 
 # ---- run_nudge_job (integration) -----------------------------------------

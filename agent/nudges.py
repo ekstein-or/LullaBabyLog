@@ -56,10 +56,17 @@ def _parse_hhmm(value: str) -> time:
 
 
 def in_quiet_hours(now_t: time, quiet_start: str, quiet_end: str) -> bool:
-    """True when ``now_t`` is within [start, end), handling midnight wrap."""
+    """True when ``now_t`` is within [start, end), handling midnight wrap.
+
+    Equal bounds mean "quiet around the clock" (fail safe: a mistyped or
+    deliberately-equal window silences nudges rather than letting them fire at
+    3am, which is the opposite of any operator's intent).
+    """
     start = _parse_hhmm(quiet_start)
     end = _parse_hhmm(quiet_end)
-    if start <= end:
+    if start == end:
+        return True
+    if start < end:
         return start <= now_t < end
     return now_t >= start or now_t < end
 
@@ -88,17 +95,22 @@ def decide_nudge(
     min_gap = timedelta(minutes=cfg.min_gap_minutes)
     if last_any_sent is not None and (now - last_any_sent) < min_gap:
         return None
-    for state in rule_states:
-        if not state.rule.enabled or state.hours_since is None:
-            continue
-        if state.hours_since < state.rule.threshold_hours:
-            continue
-        if state.last_sent is not None and (now - state.last_sent) < min_gap:
-            continue
-        copy = state.rule.copy_he if language == "he" else state.rule.copy_en
-        text = copy.format(since=state.since_hhmm or "")
-        return NudgeOutcome(rule_name=state.rule.name, text=text)
-    return None
+    eligible = [
+        s
+        for s in rule_states
+        if s.rule.enabled
+        and s.hours_since is not None
+        and s.hours_since >= s.rule.threshold_hours
+        and (s.last_sent is None or (now - s.last_sent) >= min_gap)
+    ]
+    if not eligible:
+        return None
+    # Fairness: pick the least-recently-fired eligible rule (never-fired first)
+    # so a persistently-true first rule can't starve the others.
+    eligible.sort(key=lambda s: (s.last_sent is not None, s.last_sent or now))
+    chosen = eligible[0]
+    copy = chosen.rule.copy_he if language == "he" else chosen.rule.copy_en
+    return NudgeOutcome(rule_name=chosen.rule.name, text=copy.format(since=chosen.since_hhmm or ""))
 
 
 def _hours_since(now: datetime, when: datetime | None) -> float | None:

@@ -93,6 +93,36 @@ def test_render_checkup_empty_period(tmp_path: Path) -> None:
     assert "not a medical assessment" in text
 
 
+def test_overnight_sleep_attributed_to_start_day(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    day1 = date(2026, 5, 27)
+    day2 = date(2026, 5, 28)
+    # Sleep 23:30 day1 → 06:00 day2: a 6h30m block straddling midnight.
+    _log(db, "sleep_start", datetime(2026, 5, 27, 23, 30, tzinfo=TZ))
+    _log(db, "sleep_end", datetime(2026, 5, 28, 6, 0, tzinfo=TZ))
+    summary = build_checkup(db, "baby", day1, day2, TZ)
+    row1 = next(r for r in summary.rows if r.day == day1)
+    row2 = next(r for r in summary.rows if r.day == day2)
+    # The whole block lands on the night it started — not lost to two slices.
+    assert row1.sleep_seconds == 6 * 3600 + 30 * 60
+    assert row1.naps == 1
+    assert row2.sleep_seconds == 0
+    assert row2.naps == 0
+
+
+def test_render_weight_trend_with_equal_endpoints(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    end = NOW.astimezone(TZ).date()
+    start = end - timedelta(days=2)
+    # Endpoints equal but a real dip in the middle — must still render a span.
+    _log(db, "weight", NOW - timedelta(days=2), weight_g=4000)
+    _log(db, "weight", NOW - timedelta(days=1), weight_g=4500)
+    _log(db, "weight", NOW - timedelta(hours=1), weight_g=4000)
+    summary = build_checkup(db, "baby", start, end, TZ)
+    text = render_checkup(summary, db.get_baby_profile("baby"), CheckupCopy())
+    assert "→" in text  # span, not a single collapsed value
+
+
 def test_render_weight_trend(tmp_path: Path) -> None:
     db = _db(tmp_path)
     end = NOW.astimezone(TZ).date()

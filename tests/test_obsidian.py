@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -199,3 +199,13 @@ def test_path_confinement_rejects_resolved_escape(
     monkeypatch.setattr(Path, "resolve", fake_resolve)
     with pytest.raises(ob.PathConfinementError):
         ob.daily_note_path(tmp_path, datetime(2026, 5, 28, tzinfo=TZ).date())
+
+
+def test_write_checkup_confined_and_written(tmp_path: Path) -> None:
+    (tmp_path / "vault" / "Baby Log").mkdir(parents=True)
+    writer = ObsidianWriter(tmp_path / "vault", TZ)
+    path = writer.write_checkup("checkup body", date(2026, 5, 1), date(2026, 5, 7))
+    # Filename derives only from validated dates and stays inside the log root.
+    assert path.parent == (tmp_path / "vault" / "Baby Log").resolve()
+    assert path.name == "Checkup 2026-05-01_2026-05-07.md"
+    assert path.read_text(encoding="utf-8").strip() == "checkup body"
