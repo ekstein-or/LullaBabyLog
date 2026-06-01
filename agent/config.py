@@ -255,6 +255,49 @@ class ProfileViewCopy(BaseModel):
     label_height: str
 
 
+class CheckupCopy(BaseModel):
+    """Per-language labels for the /checkup pediatrician summary."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = "Checkup summary"
+    period: str = "Period"
+    daily_averages: str = "Daily averages"
+    weight: str = "Weight"
+    feeds: str = "feeds"
+    ml: str = "ml"
+    wet: str = "wet"
+    dirty: str = "dirty"
+    naps: str = "naps"
+    sleep: str = "sleep"
+    none_logged: str = "Nothing logged in this period."
+    disclaimer: str = (
+        "A logging summary, not a medical assessment — your pediatrician interprets it."
+    )
+
+
+class CheckupByLang(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    en: CheckupCopy = Field(default_factory=CheckupCopy)
+    he: CheckupCopy = Field(
+        default_factory=lambda: CheckupCopy(
+            title="סיכום לביקורת",
+            period="תקופה",
+            daily_averages="ממוצע יומי",
+            weight="משקל",
+            feeds="האכלות",
+            ml='מ"ל',
+            wet="רטובים",
+            dirty="יציאות",
+            naps="שינות",
+            sleep="שינה",
+            none_logged="לא תועד דבר בתקופה הזו.",
+            disclaimer="סיכום מהיומן, לא הערכה רפואית — רופא/ת הילדים מפרש/ת אותו.",
+        )
+    )
+
+
 class SetupCopyByLang(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -288,6 +331,7 @@ class VoiceConfig(BaseModel):
     profile_confirmation_templates: ProfileConfirmationTemplates
     setup: SetupCopyByLang
     profile_view: ProfileViewByLang
+    checkup: CheckupByLang = Field(default_factory=CheckupByLang)
 
     @field_validator("version")
     @classmethod

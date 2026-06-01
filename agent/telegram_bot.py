@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from telegram import Update
@@ -29,6 +30,7 @@ from telegram.ext import (
 from agent.lang import looks_hebrew
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
 from agent.pipeline import PipelineDeps, handle_message
+from agent.summaries import build_checkup, render_checkup
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +208,7 @@ HELP_TEXT_EN = (
     "  • 'how many wet diapers today?'\n"
     "Corrections: 'actually that was 100'.\n"
     "Profile: /setup to onboard the baby, /profile to view or change.\n"
+    "/checkup [7|14|month] — a summary to bring to the pediatrician.\n"
     "I keep the log — I'm not medical advice."
 )
 HELP_TEXT_HE = (
@@ -224,6 +227,7 @@ HELP_TEXT_HE = (
     "  • 'כמה חיתולים רטובים היום?'\n"
     "תיקונים: 'בעצם זה היה 100'.\n"
     "פרופיל: /setup לאתחול, /profile לצפייה או שינוי.\n"
+    "/checkup [7|14|month] — סיכום לקחת לרופא/ת הילדים.\n"
     "אני שומר את היומן — לא ייעוץ רפואי."
 )
 START_TEXT_EN = (
@@ -318,6 +322,68 @@ async def on_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(text)
     except TelegramError:
         logger.exception("/profile reply failed")
+
+
+def _parse_checkup_days(text: str | None) -> int:
+    """Days to summarize from a '/checkup [N|week|month]' command. Default 7."""
+    if not text:
+        return 7
+    parts = text.split()
+    if len(parts) < 2:
+        return 7
+    arg = parts[1].strip().lower()
+    if arg in ("week", "שבוע"):
+        return 7
+    if arg in ("month", "חודש"):
+        return 30
+    try:
+        return max(1, min(int(arg), 90))
+    except ValueError:
+        return 7
+
+
+async def on_checkup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Pediatrician-ready summary for the last N days (default 7).
+
+    Deterministic: aggregates the log, replies in chat, and saves a note in
+    the vault. No LLM call, no medical interpretation.
+    """
+    deps = _deps_from_ctx(ctx)
+    if deps is None:
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    decision = authorize(
+        chat.id,
+        user.id,
+        allowed_chat_id=deps.settings.TELEGRAM_GROUP_ID,
+        sender_map=deps.settings.SENDER_MAP,
+    )
+    if not decision.accepted:
+        return
+    sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
+    log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
+    hebrew = looks_hebrew(message.text or "")
+    try:
+        days = _parse_checkup_days(message.text)
+        end = deps.clock.now().astimezone(deps.tz).date()
+        start = end - timedelta(days=days - 1)
+        summary = build_checkup(deps.db, deps.settings.BABY_NAME, start, end, deps.tz)
+        profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
+        copy = deps.voice.checkup.he if hebrew else deps.voice.checkup.en
+        text = render_checkup(summary, profile, copy)
+        deps.obsidian.write_checkup(text, start, end)
+    except Exception:
+        logger.exception("/checkup failed")
+        return
+    log_outbound(chat_id=chat.id, source="checkup", text=text)
+    try:
+        await message.reply_text(text)
+    except TelegramError:
+        logger.exception("/checkup reply failed")
 
 
 async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -434,6 +500,7 @@ def build_application(deps: PipelineDeps) -> Application[Any, Any, Any, Any, Any
     app.add_handler(CommandHandler("start", on_start))
     app.add_handler(CommandHandler("setup", on_setup))
     app.add_handler(CommandHandler("profile", on_profile))
+    app.add_handler(CommandHandler("checkup", on_checkup))
     app.add_handler(CommandHandler("cancel", on_cancel))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_message))
     return app
@@ -456,6 +523,7 @@ __all__ = [
     "authorize",
     "build_application",
     "on_cancel",
+    "on_checkup",
     "on_help",
     "on_profile",
     "on_setup",

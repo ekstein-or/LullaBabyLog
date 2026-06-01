@@ -587,3 +587,36 @@ label_gender = "מין"
 label_dob = "תאריך לידה"
 label_weight = "משקל"
 label_height = "גובה"
+
+# ---- /checkup summary copy (EN + HE) -------------------------------------
+#
+# Labels for the pediatrician-ready summary. A logging summary only — the
+# disclaimer makes clear it is not a medical assessment.
+
+[checkup.en]
+title = "Checkup summary"
+period = "Period"
+daily_averages = "Daily averages"
+weight = "Weight"
+feeds = "feeds"
+ml = "ml"
+wet = "wet"
+dirty = "dirty"
+naps = "naps"
+sleep = "sleep"
+none_logged = "Nothing logged in this period."
+disclaimer = "A logging summary, not a medical assessment — your pediatrician interprets it."
+
+[checkup.he]
+title = "סיכום לביקורת"
+period = "תקופה"
+daily_averages = "ממוצע יומי"
+weight = "משקל"
+feeds = "האכלות"
+ml = "מ\"ל"
+wet = "רטובים"
+dirty = "יציאות"
+naps = "שינות"
+sleep = "שינה"
+none_logged = "לא תועד דבר בתקופה הזו."
+disclaimer = "סיכום מהיומן, לא הערכה רפואית — רופא/ת הילדים מפרש/ת אותו."
