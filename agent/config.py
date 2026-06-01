@@ -166,7 +166,9 @@ def load_settings() -> Settings:
 
 CONFIG_DIR_ENV = "LULLABOT_CONFIG_DIR"
 _DEFAULT_CONFIG_DIR = Path("config")
-_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset({"2.0", "2.1", "2.2", "2.3", "2.4"})
+_SUPPORTED_VOICE_VERSIONS: frozenset[str] = frozenset(
+    {"2.0", "2.1", "2.2", "2.3", "2.4", "2.5"}
+)
 
 
 class ConfirmationTemplates(BaseModel):
@@ -300,8 +302,8 @@ class VoiceConfig(BaseModel):
     @field_validator("never_do")
     @classmethod
     def _never_do_size(cls, value: list[str]) -> list[str]:
-        if not 1 <= len(value) <= 5:
-            raise ValueError("never_do must list between 1 and 5 items.")
+        if not 1 <= len(value) <= 7:
+            raise ValueError("never_do must list between 1 and 7 items.")
         return value
 
     @field_validator("examples")

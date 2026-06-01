@@ -199,10 +199,14 @@ HELP_TEXT_EN = (
     "  • 'weighed 4.2kg'\n"
     "Questions:\n"
     "  • 'how much today?'\n"
-    "  • 'when was the last feed?'\n"
-    "  • 'time since last feed?'\n"
+    "  • 'when was the last feed?' / 'time since last feed?'\n"
+    "  • 'where are we?' (a quick status hand-off)\n"
+    "  • 'how long has she been awake?'\n"
+    "  • 'when's the next feed/nap likely?'\n"
+    "  • 'how many wet diapers today?'\n"
     "Corrections: 'actually that was 100'.\n"
-    "Profile: /setup to onboard the baby, /profile to view or change."
+    "Profile: /setup to onboard the baby, /profile to view or change.\n"
+    "I keep the log — I'm not medical advice."
 )
 HELP_TEXT_HE = (
     "אני מתעד האכלות, חיתולים, שינה, משקל.\n"
@@ -214,9 +218,13 @@ HELP_TEXT_HE = (
     "שאלות:\n"
     "  • 'כמה היום?'\n"
     "  • 'מתי הייתה ההאכלה האחרונה?'\n"
-    "  • 'כמה זמן מאז ההאכלה האחרונה?'\n"
+    "  • 'מה המצב?' (עדכון מצב מהיר)\n"
+    "  • 'כמה זמן היא ערה?'\n"
+    "  • 'מתי ההאכלה/השינה הבאה?'\n"
+    "  • 'כמה חיתולים רטובים היום?'\n"
     "תיקונים: 'בעצם זה היה 100'.\n"
-    "פרופיל: /setup לאתחול, /profile לצפייה או שינוי."
+    "פרופיל: /setup לאתחול, /profile לצפייה או שינוי.\n"
+    "אני שומר את היומן — לא ייעוץ רפואי."
 )
 START_TEXT_EN = (
     "Hi — tell me a feed, diaper, sleep or weight and I'll log it. "
