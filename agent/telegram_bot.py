@@ -216,8 +216,11 @@ async def on_voice_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         await ctx.bot.send_chat_action(chat.id, ChatAction.TYPING)
 
     transcript = await _download_and_transcribe(deps, ctx, voice.file_id)
-    if not transcript.strip():
-        await _safe_reply(message, failed, source="voice")
+    if transcript is None or not transcript.strip():
+        # None = oversized on disk (Telegram may omit file_size, so the
+        # pre-download cap can't always catch it); "" = download/transcribe
+        # failure or a blank note.
+        await _safe_reply(message, too_long if transcript is None else failed, source="voice")
         return
 
     sender = deps.settings.SENDER_MAP.get(str(user.id), "Caregiver")
@@ -238,14 +241,23 @@ async def on_voice_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
 
 async def _download_and_transcribe(
     deps: PipelineDeps, ctx: ContextTypes.DEFAULT_TYPE, file_id: str
-) -> str:
-    """Download the voice file to a temp path, transcribe, always clean up."""
+) -> str | None:
+    """Download the voice file to a temp path, transcribe, always clean up.
+
+    Returns the transcript, ``""`` on download/transcription failure, or ``None``
+    if the downloaded file exceeds the configured size cap (the size guarantee is
+    enforced here too, since Telegram may not report ``file_size`` up front).
+    """
     assert deps.transcriber is not None
+    max_bytes = deps.runtime.transcription.max_file_bytes
     fd, tmp_path = tempfile.mkstemp(prefix="lullabot-voice-", suffix=".ogg")
     os.close(fd)
     try:
         tg_file = await ctx.bot.get_file(file_id)
         await tg_file.download_to_drive(custom_path=tmp_path)
+        if os.path.getsize(tmp_path) > max_bytes:
+            logger.warning("voice note exceeds max_file_bytes after download; rejecting")
+            return None
         return await deps.transcriber.transcribe(Path(tmp_path), language_hint=None)
     except TranscriptionError:
         logger.warning("voice transcription failed")
