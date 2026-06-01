@@ -495,6 +495,8 @@ class NudgeConfig(BaseModel):
     quiet_end: str = "07:00"
     max_per_day: int = Field(default=4, ge=0, le=48)
     min_gap_minutes: int = Field(default=90, ge=0, le=1440)
+    # How often the background job wakes to evaluate the rules.
+    check_interval_minutes: int = Field(default=30, ge=5, le=180)
     rules: list[NudgeRule] = Field(default_factory=list)
 
     @field_validator("quiet_start", "quiet_end")

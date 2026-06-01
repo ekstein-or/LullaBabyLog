@@ -108,6 +108,14 @@ CREATE TABLE IF NOT EXISTS proactive_state (
     sent_at   TEXT    NOT NULL,
     PRIMARY KEY (chat_id, slot)
 );
+
+CREATE TABLE IF NOT EXISTS nudge_log (
+    chat_id INTEGER NOT NULL,
+    rule    TEXT    NOT NULL,
+    sent_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_nudge_chat_ts ON nudge_log(chat_id, sent_at);
 """
 
 # Whitelisted columns the LLM tool layer is allowed to set on a profile.
@@ -589,6 +597,50 @@ class Database:
                 "ON CONFLICT(chat_id, slot) DO UPDATE SET sent_at = excluded.sent_at",
                 (chat_id, slot, when.isoformat()),
             )
+
+    # --- nudge log --------------------------------------------------------
+
+    def record_nudge(self, chat_id: int, rule: str, when: datetime) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO nudge_log (chat_id, rule, sent_at) VALUES (?, ?, ?)",
+                (chat_id, rule, when.isoformat()),
+            )
+
+    def count_nudges_since(self, chat_id: int, since: datetime) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM nudge_log WHERE chat_id = ? AND sent_at >= ?",
+            (chat_id, since.isoformat()),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def last_nudge_at(self, chat_id: int, rule: str | None = None) -> datetime | None:
+        """Most recent nudge time for the chat, optionally filtered to one rule."""
+        if rule is None:
+            row = self._conn.execute(
+                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE chat_id = ?",
+                (chat_id,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE chat_id = ? AND rule = ?",
+                (chat_id, rule),
+            ).fetchone()
+        if row is None or not row["ts"]:
+            return None
+        try:
+            return datetime.fromisoformat(row["ts"])
+        except ValueError:
+            return None
+
+    def find_last_wet_diaper(self, baby: str) -> StoredEvent | None:
+        """Most recent diaper indicating urine (``wet`` or ``both``)."""
+        row = self._conn.execute(
+            "SELECT * FROM events WHERE baby = ? AND type = 'diaper' "
+            "AND diaper IN ('wet', 'both') ORDER BY ts DESC, id DESC LIMIT 1",
+            (baby,),
+        ).fetchone()
+        return _row_to_event(row) if row else None
 
     def get_last_chat_activity(self, chat_id: int) -> datetime | None:
         """Most recent activity timestamp seen for ``chat_id``.

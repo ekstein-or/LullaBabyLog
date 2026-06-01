@@ -92,6 +92,8 @@ quiet_end = "07:00"
 # any two nudges (minutes).
 max_per_day = 4
 min_gap_minutes = 90
+# How often the background job wakes to evaluate the rules (minutes).
+check_interval_minutes = 30
 
 [[nudges.rules]]
 name = "hydration"

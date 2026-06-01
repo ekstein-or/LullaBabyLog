@@ -12,9 +12,10 @@ import sys
 from typing import Any
 
 from agent.clock import SystemClock
-from agent.config import Settings, load_runtime, load_settings, load_voice
+from agent.config import Settings, load_insights, load_runtime, load_settings, load_voice
 from agent.db import Database
 from agent.llm import build_provider
+from agent.nudges import register_nudge_job
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
 from agent.scheduler import register_proactive_jobs
@@ -62,6 +63,7 @@ def _configure_logging(settings: Settings) -> None:
 def build_deps(settings: Settings) -> PipelineDeps:
     voice = load_voice()
     runtime = load_runtime()
+    insights = load_insights()
     tz = settings.tz_info()
     clock = SystemClock(tz)
     settings.VAULT_PATH.mkdir(parents=True, exist_ok=True)
@@ -91,6 +93,7 @@ def build_deps(settings: Settings) -> PipelineDeps:
         tz=tz,
         voice=voice,
         runtime=runtime,
+        insights=insights,
     )
 
 
@@ -100,6 +103,7 @@ def main() -> int:
     deps = build_deps(settings)
     app = build_application(deps)
     register_proactive_jobs(app, deps)
+    register_nudge_job(app, deps)
     logger.info("starting long-polling (drop_pending_updates=True)")
     app.run_polling(drop_pending_updates=True)
     return 0
