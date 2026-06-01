@@ -147,6 +147,9 @@ class WhisperCppTranscriber:
             )
         self._cfg = cfg
         self._run = runner
+        # Expand ~ and ${ENV} so the config path stays portable across machines
+        # (e.g. "~/.cache/lullabot-whisper/ivrit.bin" or "${MODELS}/ivrit.bin").
+        self._model_path = os.path.expanduser(os.path.expandvars(cfg.whispercpp_model))
 
     def _transcribe_sync(self, audio_path: Path, mode: str) -> str:
         language = "auto" if mode == "auto" else mode
@@ -157,7 +160,7 @@ class WhisperCppTranscriber:
                  "-ar", "16000", "-ac", "1", str(wav)]
             )
             out = self._run(
-                [self._cfg.whispercpp_bin, "-m", self._cfg.whispercpp_model,
+                [self._cfg.whispercpp_bin, "-m", self._model_path,
                  "-f", str(wav), "-l", language, "-nt", "-np"]
             )
             return out.strip()
