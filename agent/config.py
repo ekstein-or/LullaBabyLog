@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     DB_PATH: Path = Path("./data/baby.db")
     WORKING_MEMORY_TURNS: int = 12
     LOG_LEVEL: str = "INFO"
+    # Selects the deployment topology (§15). ``self_host`` (default) writes the
+    # Obsidian vault mirror and is the OSS path; ``hosted`` drops Obsidian (the
+    # DB is the record). Phase 1 ships ``self_host`` — Obsidian stays ON — but
+    # the seam exists so the hosted backend can disable the vault later.
+    DEPLOYMENT_MODE: Literal["self_host", "hosted"] = "self_host"
 
     @field_validator("TELEGRAM_GROUP_ID")
     @classmethod
@@ -90,6 +95,7 @@ class Settings(BaseSettings):
         "BABY_NAME",
         "TZ",
         "LOG_LEVEL",
+        "DEPLOYMENT_MODE",
         mode="before",
     )
     @classmethod
@@ -498,6 +504,13 @@ class FamilyConfig(BaseModel):
     max_members: int = Field(default=8, gt=0, le=64)
     family_name: str | None = None
     stash_ttl_minutes: int = Field(default=60, gt=0, le=1440)
+    # Multi-family (Phase 1) provisioning bounds. ``max_families`` is the hard
+    # GLOBAL cap — the budget lever (§0/§13): once this many families exist, an
+    # unknown group is refused. ``enroll_rate_per_hour`` is the per-group rate
+    # limit on enrol/provision attempts (denial-of-wallet backstop). Both are
+    # config-driven, never hard-coded constants.
+    max_families: int = Field(default=25, gt=0, le=100_000)
+    enroll_rate_per_hour: int = Field(default=20, gt=0, le=100_000)
 
 
 class RuntimeConfig(BaseModel):

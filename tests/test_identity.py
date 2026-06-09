@@ -68,6 +68,7 @@ def _resolver(
         db=db,
         settings=_settings(group_id=group_id, sender_map=sender_map),
         family=family if family is not None else FamilyConfig(),
+        clock=FrozenClock(NOW),
     )
 
 
@@ -156,21 +157,24 @@ def test_caregivers_scoped_by_group(db: Database) -> None:
 def test_resolve_and_display_name_for_enrolled(db: Database) -> None:
     db.enroll_caregiver(GROUP, 111, display_name="Mom", role="mother")
     resolver = _resolver(db)
-    caregiver = resolver.resolve(111)
+    caregiver = resolver.resolve(GROUP, 111)
     assert caregiver is not None and caregiver.display_name == "Mom"
-    assert resolver.display_name(111) == "Mom"
+    assert resolver.display_name(GROUP, 111) == "Mom"
 
 
 def test_display_name_falls_back_to_sender_map_then_default(db: Database) -> None:
     resolver = _resolver(db, sender_map={"222": "Dad"})
-    assert resolver.display_name(222) == "Dad"  # not enrolled, but in SENDER_MAP
-    assert resolver.display_name(999) == DEFAULT_DISPLAY_NAME  # unknown entirely
+    assert resolver.display_name(GROUP, 222) == "Dad"  # not enrolled, but in SENDER_MAP
+    assert resolver.display_name(GROUP, 999) == DEFAULT_DISPLAY_NAME  # unknown entirely
+    # SENDER_MAP is the configured primary group's seed only — it does not label
+    # senders in some OTHER family's group.
+    assert resolver.display_name(-200999, 222) == DEFAULT_DISPLAY_NAME
 
 
-def test_resolve_none_in_discovery_mode(db: Database) -> None:
+def test_resolve_none_when_not_enrolled(db: Database) -> None:
     resolver = _resolver(db, group_id=None)
-    assert resolver.resolve(111) is None
-    assert resolver.display_name(111) == DEFAULT_DISPLAY_NAME
+    assert resolver.resolve(GROUP, 111) is None
+    assert resolver.display_name(GROUP, 111) == DEFAULT_DISPLAY_NAME
 
 
 # --- resolver: authorize (the security boundary) ---------------------------
@@ -187,8 +191,14 @@ def test_authorize_accepts_sender_map_allowlist(db: Database) -> None:
     assert resolver.authorize(GROUP, 111).outcome == "accepted"
 
 
-def test_authorize_rejects_wrong_chat(db: Database) -> None:
-    assert _resolver(db).authorize(-999, 111).outcome == "rejected"
+def test_authorize_new_group_auto_enrolls(db: Database) -> None:
+    # Multi-family: a brand-new group provisions its own family on first contact.
+    assert _resolver(db).authorize(-999, 111).outcome == "enroll"
+
+
+def test_authorize_rejects_private_chat(db: Database) -> None:
+    # Families are groups (negative ids); a private chat never provisions.
+    assert _resolver(db).authorize(555, 111).outcome == "rejected"
 
 
 def test_authorize_rejects_missing_ids(db: Database) -> None:
@@ -197,19 +207,46 @@ def test_authorize_rejects_missing_ids(db: Database) -> None:
     assert resolver.authorize(GROUP, None).outcome == "rejected"
 
 
-def test_authorize_discovery_mode_rejects(db: Database) -> None:
-    decision = _resolver(db, group_id=None).authorize(GROUP, 111)
-    assert decision.outcome == "rejected"
-    assert "discovery" in decision.reason
+def test_authorize_unknown_group_enrolls_without_configured_primary(db: Database) -> None:
+    # No TELEGRAM_GROUP_ID configured (hosted mode): any group still enrols.
+    assert _resolver(db, group_id=None).authorize(GROUP, 111).outcome == "enroll"
 
 
 def test_authorize_unknown_sender_enrolls_when_open(db: Database) -> None:
+    db.get_or_create_family(GROUP)  # known family
     assert _resolver(db).authorize(GROUP, 555).outcome == "enroll"
 
 
-def test_authorize_strict_mode_rejects_unknown(db: Database) -> None:
+def test_authorize_strict_mode_rejects_unknown_sender(db: Database) -> None:
+    db.get_or_create_family(GROUP)  # known family
     resolver = _resolver(db, family=FamilyConfig(auto_enroll=False))
     assert resolver.authorize(GROUP, 555).outcome == "rejected"
+
+
+def test_authorize_strict_mode_drops_unknown_group(db: Database) -> None:
+    resolver = _resolver(db, family=FamilyConfig(auto_enroll=False))
+    decision = resolver.authorize(-7777, 555)
+    assert decision.outcome == "rejected"
+    assert "unknown group" in decision.reason
+
+
+def test_authorize_refuses_past_global_family_cap(db: Database) -> None:
+    resolver = _resolver(db, family=FamilyConfig(max_families=1))
+    db.get_or_create_family(-111)  # one family already exists → at cap
+    decision = resolver.authorize(-222, 555)  # a second, new group
+    assert decision.outcome == "rejected"
+    assert "global family cap" in decision.reason
+
+
+def test_authorize_refuses_past_per_group_rate_limit(db: Database) -> None:
+    resolver = _resolver(db, family=FamilyConfig(enroll_rate_per_hour=2))
+    db.get_or_create_family(GROUP)
+    # Three distinct unknown senders in the same group within the hour.
+    assert resolver.authorize(GROUP, 1).outcome == "enroll"
+    assert resolver.authorize(GROUP, 2).outcome == "enroll"
+    decision = resolver.authorize(GROUP, 3)
+    assert decision.outcome == "rejected"
+    assert "rate limit" in decision.reason
 
 
 def test_authorize_locked_family_rejects_unknown(db: Database) -> None:

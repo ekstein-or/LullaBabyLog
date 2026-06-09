@@ -35,6 +35,8 @@ from agent.telegram_bot import (
     on_checkup,
     on_error,
     on_help,
+    on_lock,
+    on_members,
     on_start,
     on_text_message,
     on_voice_message,
@@ -129,7 +131,12 @@ def _resolver(
     settings = _settings()
     settings.TELEGRAM_GROUP_ID = group_id
     settings.SENDER_MAP = SENDER_MAP if sender_map is None else sender_map
-    return IdentityResolver(db=db, settings=settings, family=FamilyConfig(auto_enroll=auto_enroll))
+    return IdentityResolver(
+        db=db,
+        settings=settings,
+        family=FamilyConfig(auto_enroll=auto_enroll),
+        clock=FrozenClock(NOW),
+    )
 
 
 def test_authorize_known_chat_known_sender(tmp_path: Path) -> None:
@@ -156,13 +163,12 @@ def test_authorize_unknown_chat_unknown_sender(tmp_path: Path) -> None:
     assert _resolver(tmp_path).authorize(99, 555).outcome == "rejected"
 
 
-def test_authorize_discovery_mode_rejects_with_signal_reason(tmp_path: Path) -> None:
-    """When no group is configured the bot accepts nothing but the rejection
-    reason carries 'discovery' so the handler can log at INFO instead of DEBUG.
-    """
+def test_authorize_no_primary_still_enrolls_unknown_group(tmp_path: Path) -> None:
+    """Multi-family hosted mode: with no configured primary group, an unknown
+    group still auto-enrolls (the global cap + rate limit are the bounds, not a
+    single TELEGRAM_GROUP_ID gate)."""
     decision = _resolver(tmp_path, group_id=None).authorize(-100, 22222222)
-    assert not decision.accepted
-    assert "discovery" in decision.reason
+    assert decision.outcome == "enroll"
 
 
 def test_authorize_handles_missing_ids(tmp_path: Path) -> None:
@@ -194,10 +200,14 @@ async def test_known_chat_unknown_user_is_asked_to_enroll(deps: PipelineDeps) ->
     assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
-async def test_known_user_wrong_chat_no_reply(deps: PipelineDeps) -> None:
-    update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP + 1, user_id=22222222, deps=deps)
+async def test_known_sender_in_a_different_group_is_offered_enrollment(deps: PipelineDeps) -> None:
+    # A SENDER_MAP id is the allowlist for the PRIMARY group only. In a *different*
+    # group it is just another caregiver and is offered self-enrollment there
+    # (multi-family: that group becomes its own family).
+    update, ctx = _make_update_ctx(chat_id=ALLOWED_GROUP - 1, user_id=22222222, deps=deps)
     await on_text_message(update, ctx)
-    update.effective_message.reply_text.assert_not_called()
+    update.effective_message.reply_text.assert_awaited_once()
+    assert "call you" in update.effective_message.reply_text.call_args.args[0]
 
 
 async def test_known_user_known_chat_processed(deps: PipelineDeps) -> None:
@@ -232,20 +242,16 @@ async def test_text_message_for_non_text_update_does_nothing(deps: PipelineDeps)
     update.effective_message.reply_text.assert_not_called()
 
 
-async def test_discovery_mode_logs_chat_and_user_ids_at_info(
-    deps: PipelineDeps, caplog: pytest.LogCaptureFixture
-) -> None:
-    """When TELEGRAM_GROUP_ID is unset, the rejected-update log must be INFO
-    and must include both ids so the operator can fill in .env."""
-    deps.settings.TELEGRAM_GROUP_ID = None
+async def test_strict_mode_drops_unknown_group_silently(deps: PipelineDeps) -> None:
+    """`/lock` semantics at the global switch: with auto_enroll off (strict
+    "known groups only"), an unknown group is dropped silently — no reply, no
+    rows written."""
+    deps.runtime = deps.runtime.model_copy(update={"family": FamilyConfig(auto_enroll=False)})
     update, ctx = _make_update_ctx(chat_id=-100777, user_id=22222222, deps=deps)
-    update.effective_user.first_name = "Dad"
-    with caplog.at_level("INFO", logger="agent.telegram_bot"):
-        await on_text_message(update, ctx)
+    await on_text_message(update, ctx)
     update.effective_message.reply_text.assert_not_called()
-    assert "discovery" in caplog.text
-    assert "-100777" in caplog.text
-    assert "22222222" in caplog.text
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+    assert deps.db._conn.execute("SELECT COUNT(*) FROM family").fetchone()[0] == 0
 
 
 async def test_help_command_known_user_returns_english_text(deps: PipelineDeps) -> None:
@@ -383,7 +389,7 @@ async def test_conversation_log_does_not_leak_bot_token(
 
 async def test_checkup_replies_and_writes_note(deps: PipelineDeps, tmp_path: Path) -> None:
     # Log a feed today so the summary has content.
-    deps.db.insert_event(
+    deps.family_repo(ALLOWED_GROUP).insert_event(
         baby="baby",
         logged_by="Mom",
         args=LogEventArgs.model_validate(
@@ -555,3 +561,23 @@ async def test_on_error_other_error_logged_as_error(
 def test_build_application_registers_error_handler(deps: PipelineDeps) -> None:
     app = build_application(deps)
     assert app.error_handlers  # at least one error handler registered
+
+
+async def test_lock_and_members_are_per_family(deps: PipelineDeps) -> None:
+    """Multi-family: /members and /lock act on the CALLER's group, never the
+    configured primary. Two families never see or affect each other."""
+    group_a, group_b = -100123, -100456
+    deps.db.enroll_caregiver(group_a, 111, display_name="MomA")
+    deps.db.enroll_caregiver(group_b, 222, display_name="MomB")
+
+    # /members in B lists only B's roster.
+    u, c = _make_update_ctx(chat_id=group_b, user_id=222, text="/members", deps=deps)
+    await on_members(u, c)
+    sent = u.effective_message.reply_text.call_args.args[0]
+    assert "MomB" in sent and "MomA" not in sent
+
+    # /lock in A closes only A's enrollment; B stays open.
+    u2, c2 = _make_update_ctx(chat_id=group_a, user_id=111, text="/lock", deps=deps)
+    await on_lock(u2, c2)
+    assert deps.db.get_or_create_family(group_a).enrollment_open is False
+    assert deps.db.get_or_create_family(group_b).enrollment_open is True
