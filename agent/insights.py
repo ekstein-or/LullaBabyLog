@@ -7,9 +7,9 @@ voice layer phrases them; the model never does the arithmetic (a hard rule for
 a health log: every number a caregiver sees comes from here, not the LLM's
 memory).
 
-Everything is computed from an injected :class:`~agent.db.Database` plus an
-explicit ``now``/``tz``, so each function is unit-testable with a frozen clock
-and a temp DB — no network, no wall-clock, no global state.
+Everything is computed from an injected :class:`~agent.repository.FamilyRepository`
+plus an explicit ``now``/``tz``, so each function is unit-testable with a frozen
+clock and a temp DB — no network, no wall-clock, no global state.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from agent.config import HydrationConfig, PredictionConfig, WakeWindowConfig
-from agent.db import Database
 from agent.models import EventType, StoredEvent
+from agent.repository import FamilyRepository
 
 # ---- Result types (internal facts, not validated I/O) --------------------
 
@@ -127,10 +127,10 @@ def wake_window_for_age(cfg: WakeWindowConfig, age_weeks: int | None) -> WakeWin
 # ---- Sleep state ---------------------------------------------------------
 
 
-def sleep_state(db: Database, baby: str, now: datetime) -> SleepState:
+def sleep_state(repo: FamilyRepository, baby: str, now: datetime) -> SleepState:
     """Current asleep/awake state from the latest sleep_start vs sleep_end."""
-    last_start = db.find_last_event(baby, "sleep_start")
-    last_end = db.find_last_event(baby, "sleep_end")
+    last_start = repo.find_last_event(baby, "sleep_start")
+    last_end = repo.find_last_event(baby, "sleep_end")
     asleep = last_start is not None and (last_end is None or last_start.ts > last_end.ts)
     last_end_ts = last_end.ts if last_end is not None else None
     if asleep:
@@ -168,7 +168,7 @@ def nearing_wake_window(state: SleepState, window: WakeWindow | None) -> bool:
 
 
 def predict_next_feed(
-    db: Database, baby: str, now: datetime, cfg: PredictionConfig
+    repo: FamilyRepository, baby: str, now: datetime, cfg: PredictionConfig
 ) -> FeedPrediction:
     """Estimate the next feed from the mean gap between recent feeds.
 
@@ -177,7 +177,7 @@ def predict_next_feed(
     """
     if not cfg.enabled:
         return FeedPrediction(next_estimate=None, avg_interval=None, based_on=0)
-    feeds = db.recent_events(baby, "feed", cfg.feed_interval_lookback)
+    feeds = repo.recent_events(baby, "feed", cfg.feed_interval_lookback)
     if len(feeds) < 2:
         return FeedPrediction(next_estimate=None, avg_interval=None, based_on=len(feeds))
     # recent_events is newest-first; gaps between consecutive feeds. Drop
@@ -201,7 +201,7 @@ def predict_next_feed(
 
 
 def hydration_status(
-    db: Database, baby: str, now: datetime, tz: ZoneInfo, cfg: HydrationConfig
+    repo: FamilyRepository, baby: str, now: datetime, tz: ZoneInfo, cfg: HydrationConfig
 ) -> HydrationStatus:
     """Wet-diaper counts for today (calendar) and the trailing 24h.
 
@@ -213,9 +213,9 @@ def hydration_status(
     day_start = datetime(local_now.year, local_now.month, local_now.day, tzinfo=tz)
     day_end = day_start + timedelta(days=1)
     window_start = now - timedelta(hours=24)
-    wet_today = db.count_wet_diapers(baby, day_start, day_end)
-    wet_24h = db.count_wet_diapers(baby, window_start, now)
-    total_24h = db.count_diapers(baby, window_start, now)
+    wet_today = repo.count_wet_diapers(baby, day_start, day_end)
+    wet_24h = repo.count_wet_diapers(baby, window_start, now)
+    total_24h = repo.count_diapers(baby, window_start, now)
     insufficient = cfg.enabled and total_24h < cfg.low_signal_min_diapers
     is_low = cfg.enabled and not insufficient and wet_24h <= cfg.low_wet_floor
     return HydrationStatus(
@@ -232,22 +232,22 @@ def hydration_status(
 
 
 def last_event_fact(
-    db: Database, baby: str, type_: EventType | None, now: datetime
+    repo: FamilyRepository, baby: str, type_: EventType | None, now: datetime
 ) -> LastEventFact:
     """Most recent event of ``type_`` (or any type) and the time since it."""
-    last = db.find_last_event(baby, type_)
+    last = repo.find_last_event(baby, type_)
     if last is None:
         return LastEventFact(event=None, since=None)
     return LastEventFact(event=last, since=now - last.ts)
 
 
-def handoff_snapshot(db: Database, baby: str, now: datetime) -> HandoffSnapshot:
+def handoff_snapshot(repo: FamilyRepository, baby: str, now: datetime) -> HandoffSnapshot:
     """Factual 'where are we?' snapshot: last feed, last diaper, sleep state."""
     return HandoffSnapshot(
         now=now,
-        last_feed=db.find_last_event(baby, "feed"),
-        last_diaper=db.find_last_event(baby, "diaper"),
-        sleep=sleep_state(db, baby, now),
+        last_feed=repo.find_last_event(baby, "feed"),
+        last_diaper=repo.find_last_event(baby, "diaper"),
+        sleep=sleep_state(repo, baby, now),
     )
 
 

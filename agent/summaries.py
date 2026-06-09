@@ -16,8 +16,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from agent.config import CheckupCopy
-from agent.db import Database
 from agent.models import BabyProfile, StoredEvent
+from agent.repository import FamilyRepository
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ def _sleep_and_naps_by_day(
 
 
 def build_checkup(
-    db: Database, baby: str, start: date_cls, end: date_cls, tz: ZoneInfo
+    repo: FamilyRepository, baby: str, start: date_cls, end: date_cls, tz: ZoneInfo
 ) -> CheckupSummary:
     """Aggregate per-day rows for ``[start, end]`` inclusive."""
     # Sleep is paired across the whole range (+/- a day at the edges so a block
@@ -76,14 +76,14 @@ def build_checkup(
     span_start = datetime(start.year, start.month, start.day, tzinfo=tz) - timedelta(days=1)
     span_end = datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=2)
     sleep_by_day, naps_by_day = _sleep_and_naps_by_day(
-        db.events_in_range(baby, span_start, span_end), tz
+        repo.events_in_range(baby, span_start, span_end), tz
     )
 
     rows: list[DayRow] = []
     weights: list[tuple[datetime, float]] = []
     day = start
     while day <= end:
-        events = db.daily_summary(baby, day, tz)
+        events = repo.daily_summary(baby, day, tz)
         feeds = [e for e in events if e.type == "feed"]
         wet = sum(1 for e in events if e.type == "diaper" and e.diaper in ("wet", "both"))
         dirty = sum(1 for e in events if e.type == "diaper" and e.diaper in ("dirty", "both"))

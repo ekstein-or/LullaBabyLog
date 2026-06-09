@@ -68,17 +68,28 @@ def build_deps(settings: Settings) -> PipelineDeps:
     insights = load_insights()
     tz = settings.tz_info()
     clock = SystemClock(tz)
-    settings.VAULT_PATH.mkdir(parents=True, exist_ok=True)
-    (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
+    if settings.DEPLOYMENT_MODE == "self_host":
+        settings.VAULT_PATH.mkdir(parents=True, exist_ok=True)
+        (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
     db = Database(settings.DB_PATH, clock)
-    db.init_schema()
+    db.init_schema(
+        default_group_id=settings.TELEGRAM_GROUP_ID,
+        default_tz=settings.TZ,
+        family_name=runtime.family.family_name,
+    )
     # Seed caregivers from a legacy SENDER_MAP on first run (idempotent).
     seed_caregivers_from_sender_map(db, settings, runtime.family)
-    obsidian = ObsidianWriter(
-        settings.VAULT_PATH,
-        tz,
-        emoji=dict(voice.emoji.event),
-        baby_log_subdir=runtime.baby_log_subdir,
+    # Obsidian is the self-host vault mirror; hosted mode drops it (§15). Phase 1
+    # ships self_host, so the writer is ON by default.
+    obsidian: ObsidianWriter | None = (
+        ObsidianWriter(
+            settings.VAULT_PATH,
+            tz,
+            emoji=dict(voice.emoji.event),
+            baby_log_subdir=runtime.baby_log_subdir,
+        )
+        if settings.DEPLOYMENT_MODE == "self_host"
+        else None
     )
     llm = build_provider(
         provider=settings.LLM_PROVIDER,

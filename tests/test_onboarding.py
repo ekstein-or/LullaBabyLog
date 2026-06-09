@@ -12,19 +12,26 @@ from agent.clock import FrozenClock
 from agent.config import load_voice
 from agent.db import Database
 from agent.onboarding import handle_step, has_active_setup, start_setup, view_profile
+from agent.repository import FamilyRepository
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
+GROUP_ID = -100_100_100
+
+
+def _repo_over(backend: Database) -> FamilyRepository:
+    family = backend.get_or_create_family(GROUP_ID)
+    return FamilyRepository(backend, family.id)
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> Database:
+def db(tmp_path: Path) -> FamilyRepository:
     d = Database(tmp_path / "x.db", FrozenClock(NOW))
     d.init_schema()
-    return d
+    return _repo_over(d)
 
 
-def test_full_flow_persists_name_and_optional_fields(db: Database) -> None:
+def test_full_flow_persists_name_and_optional_fields(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     result = start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -60,7 +67,7 @@ def test_full_flow_persists_name_and_optional_fields(db: Database) -> None:
     assert not has_active_setup(db, 42)
 
 
-def test_skip_each_step_completes_without_data(db: Database) -> None:
+def test_skip_each_step_completes_without_data(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -78,15 +85,17 @@ def test_resume_after_restart(tmp_path: Path) -> None:
     """The state row persists across process restarts."""
     voice = load_voice()
     clock = FrozenClock(NOW)
-    db1 = Database(tmp_path / "x.db", clock)
-    db1.init_schema()
+    backend1 = Database(tmp_path / "x.db", clock)
+    backend1.init_schema()
+    db1 = _repo_over(backend1)
     start_setup(db1, clock, voice, chat_id=42, hebrew=False)
     handle_step(db1, clock, voice, chat_id=42, text="Avi")
-    db1.close()
+    backend1.close()
 
     # Reopen — same DB file.
-    db2 = Database(tmp_path / "x.db", clock)
-    db2.init_schema()
+    backend2 = Database(tmp_path / "x.db", clock)
+    backend2.init_schema()
+    db2 = _repo_over(backend2)
     assert has_active_setup(db2, 42)
     # Pending name preserved.
     state = db2.get_onboarding_state(42, "baby")
@@ -95,7 +104,7 @@ def test_resume_after_restart(tmp_path: Path) -> None:
     assert state["step"] == "gender"
 
 
-def test_cancel_clears_state(db: Database) -> None:
+def test_cancel_clears_state(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -107,7 +116,7 @@ def test_cancel_clears_state(db: Database) -> None:
     assert profile.setup_complete_at is None
 
 
-def test_twins_branch_creates_second_profile(db: Database) -> None:
+def test_twins_branch_creates_second_profile(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -128,7 +137,7 @@ def test_twins_branch_creates_second_profile(db: Database) -> None:
     assert "Avi" in names and "Noa" in names
 
 
-def test_unrecognized_input_does_not_advance_step(db: Database) -> None:
+def test_unrecognized_input_does_not_advance_step(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -141,12 +150,12 @@ def test_unrecognized_input_does_not_advance_step(db: Database) -> None:
     assert state["step"] == "gender"  # still here
 
 
-def test_view_profile_empty_state(db: Database) -> None:
+def test_view_profile_empty_state(db: FamilyRepository) -> None:
     voice = load_voice()
     assert "No profile" in view_profile(db, voice, hebrew=False)
 
 
-def test_view_profile_after_consent(db: Database) -> None:
+def test_view_profile_after_consent(db: FamilyRepository) -> None:
     voice = load_voice()
     db.upsert_baby_profile(
         "baby", {"consented_name": "Avi", "name_consented_at": NOW.isoformat()}
@@ -156,14 +165,14 @@ def test_view_profile_after_consent(db: Database) -> None:
     assert "Name" in text
 
 
-def test_hebrew_setup_returns_hebrew_copy(db: Database) -> None:
+def test_hebrew_setup_returns_hebrew_copy(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     result = start_setup(db, clock, voice, chat_id=42, hebrew=True)
     assert any("֐" <= ch <= "׿" for ch in result.reply)
 
 
-def test_handle_step_returns_none_when_no_active_setup(db: Database) -> None:
+def test_handle_step_returns_none_when_no_active_setup(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     assert handle_step(db, clock, voice, chat_id=42, text="anything") is None
@@ -187,7 +196,7 @@ def test_handle_step_returns_none_when_no_active_setup(db: Database) -> None:
         "18 may 2026",
     ],
 )
-def test_setup_accepts_dob_format(db: Database, raw: str) -> None:
+def test_setup_accepts_dob_format(db: FamilyRepository, raw: str) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -203,7 +212,7 @@ def test_setup_accepts_dob_format(db: Database, raw: str) -> None:
     assert state["pending_dob"] == "2026-05-18"
 
 
-def test_setup_rejects_garbage_dob(db: Database) -> None:
+def test_setup_rejects_garbage_dob(db: FamilyRepository) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -232,7 +241,7 @@ def test_setup_rejects_garbage_dob(db: Database) -> None:
         ("4200", 4200),  # bare number > 50 → grams
     ],
 )
-def test_setup_weight_parser(db: Database, raw: str, expected_g: int) -> None:
+def test_setup_weight_parser(db: FamilyRepository, raw: str, expected_g: int) -> None:
     voice = load_voice()
     clock = FrozenClock(NOW)
     start_setup(db, clock, voice, chat_id=42, hebrew=False)
@@ -251,7 +260,7 @@ def test_setup_weight_parser(db: Database, raw: str, expected_g: int) -> None:
 
 
 def test_finalize_completes_even_when_mirror_raises(
-    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    db: FamilyRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A vault write failure during finalize must not leave setup half-done.
 

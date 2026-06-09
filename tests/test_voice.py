@@ -293,7 +293,7 @@ async def test_pipeline_marks_later_event_when_today_has_rows(
         {"type": "feed", "ts": earlier.isoformat(), "amount_ml": 100, "food": "formula"},
         context={"now": earlier},
     )
-    deps.db.insert_event(baby="baby", logged_by="Dad", args=args)
+    deps.family_repo(42).insert_event(baby="baby", logged_by="Dad", args=args)
     assert isinstance(deps.llm, RecordingProvider)
     await handle_message(chat_id=42, user_id=22222222, text="fed 130ml", deps=deps)
     assert "First event of the day: no" in _tail_text(deps.llm.calls[0]["system"])

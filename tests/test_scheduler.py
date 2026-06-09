@@ -167,7 +167,7 @@ async def test_run_slot_job_sends_and_marks_state(deps: PipelineDeps) -> None:
 
     await run_slot_job(deps, _slot(), send=send)
     assert sent == [(-100, "Morning")]
-    assert deps.db.get_proactive_sent_at(-100, "morning") is not None
+    assert deps.family_repo(-100).get_proactive_sent_at(-100, "morning") is not None
 
 
 async def test_run_slot_job_emits_conversation_log(
@@ -183,7 +183,7 @@ async def test_run_slot_job_emits_conversation_log(
 
 
 async def test_run_slot_job_skips_when_recently_fired(deps: PipelineDeps) -> None:
-    deps.db.mark_proactive_sent(-100, "morning", NOW - timedelta(hours=2))
+    deps.family_repo(-100).mark_proactive_sent(-100, "morning", NOW - timedelta(hours=2))
     sent: list[tuple[int, str]] = []
 
     async def send(chat_id: int, text: str) -> None:

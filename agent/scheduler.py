@@ -27,6 +27,7 @@ from telegram.ext import Application, ContextTypes
 from agent.config import ProactiveSlot
 from agent.lang import looks_hebrew
 from agent.pipeline import PipelineDeps
+from agent.repository import FamilyRepository
 
 logger = logging.getLogger(__name__)
 
@@ -93,10 +94,11 @@ async def run_slot_job(
             return
         if not deps.runtime.proactive.enabled:
             return
+        repo = deps.family_repo(chat_id)
         now = deps.clock.now()
-        last_activity = deps.db.get_last_chat_activity(chat_id)
-        last_sent = deps.db.get_proactive_sent_at(chat_id, slot.name)
-        latest_text = _peek_latest_message_text(deps, chat_id)
+        last_activity = repo.get_last_chat_activity(chat_id)
+        last_sent = repo.get_proactive_sent_at(chat_id, slot.name)
+        latest_text = _peek_latest_message_text(repo, chat_id)
         decision = decide_slot_fire(
             chat_id=chat_id,
             slot=slot,
@@ -121,7 +123,7 @@ async def run_slot_job(
         except TelegramError:
             logger.exception("proactive slot %s telegram send failed", slot.name)
             return
-        deps.db.mark_proactive_sent(chat_id, slot.name, now)
+        repo.mark_proactive_sent(chat_id, slot.name, now)
         logger.info("proactive slot %s sent (%s)", slot.name, decision.language)
     except Exception:
         # Catch-all on purpose: a broken scheduler must never crash the
@@ -129,9 +131,9 @@ async def run_slot_job(
         logger.exception("proactive slot %s crashed", slot.name)
 
 
-def _peek_latest_message_text(deps: PipelineDeps, chat_id: int) -> str | None:
+def _peek_latest_message_text(repo: FamilyRepository, chat_id: int) -> str | None:
     """Most-recent text in working_memory for language detection."""
-    raw = deps.db.load_working_memory(chat_id, n_turns=1)
+    raw = repo.load_working_memory(chat_id, n_turns=1)
     if not raw:
         return None
     _role, content = raw[-1]

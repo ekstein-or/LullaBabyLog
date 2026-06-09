@@ -10,21 +10,23 @@ from agent.clock import FrozenClock
 from agent.config import CheckupCopy
 from agent.db import Database
 from agent.models import LogEventArgs
+from agent.repository import FamilyRepository
 from agent.summaries import build_checkup, render_checkup
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 20, 0, tzinfo=TZ)
 
 
-def _db(tmp_path: Path) -> Database:
+def _db(tmp_path: Path) -> FamilyRepository:
     db = Database(tmp_path / "x.db", FrozenClock(NOW))
     db.init_schema()
-    return db
+    family = db.get_or_create_family(-100_100_100)
+    return FamilyRepository(db, family.id)
 
 
-def _log(db: Database, type_: str, ts: datetime, **fields: object) -> None:
+def _log(repo: FamilyRepository, type_: str, ts: datetime, **fields: object) -> None:
     payload: dict[str, object] = {"type": type_, "ts": ts.isoformat(), **fields}
-    db.insert_event(
+    repo.insert_event(
         baby="baby", logged_by="Mom", args=LogEventArgs.model_validate(payload, context={"now": ts})
     )
 

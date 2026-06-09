@@ -15,6 +15,7 @@ from agent.db import Database
 from agent.models import BabyProfile, LogEventArgs
 from agent.obsidian import ObsidianWriter
 from agent.onboarding import handle_step, start_setup
+from agent.repository import FamilyRepository
 from agent.tools import ToolContext, dispatch_tool
 
 TZ = ZoneInfo("Asia/Jerusalem")
@@ -143,9 +144,11 @@ def ctx(tmp_path: Path) -> ToolContext:
     clock = FrozenClock(NOW)
     db = Database(tmp_path / "x.db", clock)
     db.init_schema()
+    family = db.get_or_create_family(-100_100_100)
+    repo = FamilyRepository(db, family.id)
     obs = ObsidianWriter(tmp_path / "vault", TZ)
     return ToolContext(
-        db=db, obsidian=obs, clock=clock, tz=TZ, baby="baby", logged_by="Dad"
+        repo=repo, obsidian=obs, clock=clock, tz=TZ, baby="baby", logged_by="Dad"
     )
 
 
@@ -207,7 +210,7 @@ async def test_weight_log_event_appends_growth(ctx: ToolContext, tmp_path: Path)
         {"type": "weight", "ts": earlier.isoformat(), "weight_g": 4300},
         context={"now": NOW},
     )
-    ctx.db.insert_event(baby="baby", logged_by="Dad", args=args)
+    ctx.repo.insert_event(baby="baby", logged_by="Dad", args=args)
     await dispatch_tool(
         "log_event",
         {"type": "weight", "ts": NOW.isoformat(), "weight_g": 4400},
@@ -226,12 +229,13 @@ async def test_onboarding_finalize_writes_profile_mirror(tmp_path: Path) -> None
     clock = FrozenClock(NOW)
     db = Database(tmp_path / "x.db", clock)
     db.init_schema()
+    repo = FamilyRepository(db, db.get_or_create_family(-100_100_100).id)
     obs = ObsidianWriter(tmp_path / "vault", TZ)
     voice = load_voice()
-    start_setup(db, clock, voice, chat_id=42, hebrew=False, obsidian=obs, tz=TZ)
+    start_setup(repo, clock, voice, chat_id=42, hebrew=False, obsidian=obs, tz=TZ)
     for ans in ("Itai", "male", "2026-05-18", "4.2kg", "53cm"):
-        handle_step(db, clock, voice, chat_id=42, text=ans, obsidian=obs, tz=TZ)
-    handle_step(db, clock, voice, chat_id=42, text="no", obsidian=obs, tz=TZ)
+        handle_step(repo, clock, voice, chat_id=42, text=ans, obsidian=obs, tz=TZ)
+    handle_step(repo, clock, voice, chat_id=42, text="no", obsidian=obs, tz=TZ)
     profile_md = tmp_path / "vault" / "Baby Log" / "Profile.md"
     growth_md = tmp_path / "vault" / "Baby Log" / "Growth.md"
     assert profile_md.exists()
@@ -251,11 +255,12 @@ async def test_onboarding_without_obsidian_does_not_crash(tmp_path: Path) -> Non
     clock = FrozenClock(NOW)
     db = Database(tmp_path / "x.db", clock)
     db.init_schema()
+    repo = FamilyRepository(db, db.get_or_create_family(-100_100_100).id)
     voice = load_voice()
-    start_setup(db, clock, voice, chat_id=42, hebrew=False)
+    start_setup(repo, clock, voice, chat_id=42, hebrew=False)
     for ans in ("Itai", "skip", "skip", "skip", "skip"):
-        result = handle_step(db, clock, voice, chat_id=42, text=ans)
+        result = handle_step(repo, clock, voice, chat_id=42, text=ans)
         assert result is not None
-    result = handle_step(db, clock, voice, chat_id=42, text="no")
+    result = handle_step(repo, clock, voice, chat_id=42, text="no")
     assert result is not None
     assert result.done is True

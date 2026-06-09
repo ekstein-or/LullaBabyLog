@@ -26,6 +26,7 @@ from agent.llm import LLMResponse
 from agent.models import SetBabyProfileArgs
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps, handle_message
+from agent.repository import FamilyRepository
 from agent.stub_llm import StubLLMProvider
 from agent.tools import ToolContext, dispatch_tool
 
@@ -103,10 +104,11 @@ def test_args_reject_non_bool_intent() -> None:
 # --- DB layer ---------------------------------------------------------------
 
 
-def _make_db(tmp_path: Path) -> Database:
+def _make_db(tmp_path: Path) -> FamilyRepository:
     db = Database(tmp_path / "x.db", FrozenClock(NOW))
     db.init_schema()
-    return db
+    family = db.get_or_create_family(-100_100_100)
+    return FamilyRepository(db, family.id)
 
 
 def test_get_profile_creates_row_lazily(tmp_path: Path) -> None:
@@ -144,9 +146,11 @@ def _ctx(tmp_path: Path, now: datetime = NOW) -> ToolContext:
     (tmp_path / "vault" / "Baby Log").mkdir(parents=True, exist_ok=True)
     db = Database(tmp_path / "x.db", FrozenClock(now))
     db.init_schema()
+    family = db.get_or_create_family(-100_100_100)
+    repo = FamilyRepository(db, family.id)
     obsidian = ObsidianWriter(tmp_path / "vault", TZ)
     return ToolContext(
-        db=db,
+        repo=repo,
         obsidian=obsidian,
         clock=FrozenClock(now),
         tz=TZ,
@@ -163,7 +167,7 @@ async def test_dispatch_consent_to_name_stores_name(tmp_path: Path) -> None:
         ctx,
     )
     assert res.ok
-    profile = ctx.db.get_baby_profile("baby")
+    profile = ctx.repo.get_baby_profile("baby")
     assert profile.consented_name == "Avi"
     assert profile.name_known is True
     assert profile.name_offer_outstanding is False
@@ -178,7 +182,7 @@ async def test_dispatch_consent_to_name_requires_name(tmp_path: Path) -> None:
         ctx,
     )
     assert not res.ok
-    assert ctx.db.get_baby_profile("baby").consented_name is None
+    assert ctx.repo.get_baby_profile("baby").consented_name is None
 
 
 async def test_dispatch_bare_name_without_consent_is_noop(tmp_path: Path) -> None:
@@ -193,7 +197,7 @@ async def test_dispatch_bare_name_without_consent_is_noop(tmp_path: Path) -> Non
     # The result is ok=False because no effective columns were updated; the
     # name field by itself is ignored.
     assert not res.ok
-    assert ctx.db.get_baby_profile("baby").consented_name is None
+    assert ctx.repo.get_baby_profile("baby").consented_name is None
 
 
 async def test_dispatch_decline_records_decline_timestamp(tmp_path: Path) -> None:
@@ -204,7 +208,7 @@ async def test_dispatch_decline_records_decline_timestamp(tmp_path: Path) -> Non
         ctx,
     )
     assert res.ok
-    profile = ctx.db.get_baby_profile("baby")
+    profile = ctx.repo.get_baby_profile("baby")
     assert profile.name_offer_declined_at is not None
     assert profile.name_offer_outstanding is False
 
@@ -229,7 +233,7 @@ async def test_dispatch_optional_fields_persist(tmp_path: Path) -> None:
         ctx,
     )
     assert res.ok
-    profile = ctx.db.get_baby_profile("baby")
+    profile = ctx.repo.get_baby_profile("baby")
     assert profile.gender == "male"
     assert profile.dob is not None and profile.dob.isoformat() == "2026-04-15"
     assert profile.weight_g == 4200
@@ -245,17 +249,18 @@ async def test_dispatch_sql_injection_in_name_is_safe(tmp_path: Path) -> None:
         ctx,
     )
     assert res.ok
-    profile = ctx.db.get_baby_profile("baby")
+    profile = ctx.repo.get_baby_profile("baby")
     assert profile.consented_name == payload
     # the table still exists
-    cur = ctx.db._conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='baby_profiles'")
+    backend = cast("Database", ctx.repo._backend)
+    cur = backend._conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='baby_profiles'")
     assert cur.fetchone()[0] == 1
 
 
 # --- prompt + pipeline integration -----------------------------------------
 
 
-from typing import Any  # noqa: E402  # pragma: no cover
+from typing import Any, cast  # noqa: E402  # pragma: no cover
 
 
 class RecordingProvider:
@@ -321,7 +326,7 @@ async def test_prompt_carries_profile_state_when_unknown(deps: PipelineDeps) -> 
 
 
 async def test_prompt_carries_profile_state_after_consent(deps: PipelineDeps) -> None:
-    deps.db.upsert_baby_profile(
+    deps.family_repo(42).upsert_baby_profile(
         "baby",
         {"consented_name": "Avi", "name_consented_at": NOW.isoformat()},
     )
@@ -332,7 +337,7 @@ async def test_prompt_carries_profile_state_after_consent(deps: PipelineDeps) ->
 
 
 async def test_prompt_carries_profile_state_after_decline(deps: PipelineDeps) -> None:
-    deps.db.upsert_baby_profile(
+    deps.family_repo(42).upsert_baby_profile(
         "baby",
         {"name_offer_declined_at": NOW.isoformat()},
     )
@@ -362,5 +367,5 @@ async def test_pipeline_does_not_break_when_profile_does_not_exist(
     )
     reply = await handle_message(chat_id=42, user_id=22222222, text="fed 130ml", deps=deps)
     assert "130 ml" in reply
-    profile = deps.db.get_baby_profile("baby")
+    profile = deps.family_repo(42).get_baby_profile("baby")
     assert profile.consented_name is None  # unchanged

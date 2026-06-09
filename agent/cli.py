@@ -134,7 +134,11 @@ async def _run(args: argparse.Namespace) -> int:
     settings.VAULT_PATH.mkdir(parents=True, exist_ok=True)
     (settings.VAULT_PATH / runtime.baby_log_subdir).mkdir(parents=True, exist_ok=True)
     db = Database(settings.DB_PATH, clock)
-    db.init_schema()
+    db.init_schema(
+        default_group_id=settings.TELEGRAM_GROUP_ID,
+        default_tz=settings.TZ,
+        family_name=runtime.family.family_name,
+    )
     seed_caregivers_from_sender_map(db, settings, runtime.family)
     obsidian = ObsidianWriter(
         settings.VAULT_PATH,

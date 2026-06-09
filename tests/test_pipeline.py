@@ -29,7 +29,10 @@ def _settings() -> Settings:
         OLLAMA_BASE_URL="http://localhost:11434/v1",
         OLLAMA_MODEL="gemma4:e4b",
         TELEGRAM_BOT_TOKEN=SecretStr("test-placeholder"),
-        TELEGRAM_GROUP_ID=-100,
+        # The pipeline tests drive chat_id=42 directly (bypassing authorize), so
+        # the configured primary group is 42 — that is the group whose SENDER_MAP
+        # seeds the caregiver display names ("Dad"/"Mom").
+        TELEGRAM_GROUP_ID=42,
         SENDER_MAP={"11111111": "Mom", "22222222": "Dad"},
         BABY_NAME="baby",
         TZ="Asia/Jerusalem",
@@ -71,7 +74,7 @@ async def test_golden_path_feed(deps: PipelineDeps, tmp_path: Path) -> None:
         chat_id=42, user_id=22222222, text="fed him 130ml of formula", deps=deps
     )
     assert reply == "130 ml (formula) at 14:00, Dad 🍼"
-    assert deps.db.find_last_event("baby", "feed") is not None
+    assert deps.family_repo(42).find_last_event("baby", "feed") is not None
     md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
     # Obsidian mirror is unchanged — category emojis + canonical bullet shape.
     assert "Feed 130ml" in md
@@ -92,7 +95,7 @@ async def test_chatter_is_silent_no_persist(deps: PipelineDeps) -> None:
 async def test_unknown_sender_gets_caregiver_label(deps: PipelineDeps) -> None:
     reply = await handle_message(chat_id=42, user_id=999, text="fed him 100ml", deps=deps)
     assert "Caregiver" in reply
-    event = deps.db.find_last_event("baby", "feed")
+    event = deps.family_repo(42).find_last_event("baby", "feed")
     assert event is not None and event.logged_by == "Caregiver"
 
 
@@ -153,10 +156,10 @@ async def test_working_memory_persisted_on_tool_use(deps: PipelineDeps) -> None:
 
 async def test_working_memory_trimmed(deps: PipelineDeps) -> None:
     big = "x" * 5_000
-    deps.db.append_working_memory(42, "user", big)
-    deps.db.append_working_memory(42, "user", big)
-    deps.db.append_working_memory(42, "user", big)
-    deps.db.append_working_memory(42, "user", big)
+    deps.family_repo(42).append_working_memory(42, "user", big)
+    deps.family_repo(42).append_working_memory(42, "user", big)
+    deps.family_repo(42).append_working_memory(42, "user", big)
+    deps.family_repo(42).append_working_memory(42, "user", big)
     await handle_message(chat_id=42, user_id=22222222, text="fed him 130ml", deps=deps)
     total = deps.db._conn.execute(
         "SELECT COALESCE(SUM(LENGTH(content)),0) FROM working_memory WHERE chat_id = 42"
