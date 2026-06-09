@@ -9,6 +9,7 @@ import pytest
 from agent.clock import FrozenClock
 from agent.db import Database
 from agent.obsidian import ObsidianWriter
+from agent.repository import FamilyRepository
 from agent.tools import (
     TOOL_SCHEMAS,
     ToolContext,
@@ -19,14 +20,20 @@ TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
 
 
+def _repo(tmp_path: Path) -> FamilyRepository:
+    db = Database(tmp_path / "x.db", FrozenClock(NOW))
+    db.init_schema()
+    family = db.get_or_create_family(-100_100_100)
+    return FamilyRepository(db, family.id)
+
+
 @pytest.fixture
 def ctx(tmp_path: Path) -> ToolContext:
     (tmp_path / "vault" / "Baby Log").mkdir(parents=True)
-    db = Database(tmp_path / "x.db", FrozenClock(NOW))
-    db.init_schema()
+    repo = _repo(tmp_path)
     obsidian = ObsidianWriter(tmp_path / "vault", TZ)
     return ToolContext(
-        db=db,
+        repo=repo,
         obsidian=obsidian,
         clock=FrozenClock(NOW),
         tz=TZ,
@@ -43,7 +50,7 @@ async def test_log_event_happy_path(ctx: ToolContext) -> None:
     )
     assert res.ok
     assert res.confirmation == "130 ml (formula) at 14:00, Dad 🍼"
-    assert ctx.db.find_last_event("baby", "feed") is not None
+    assert ctx.repo.find_last_event("baby", "feed") is not None
 
 
 async def test_log_event_validation_failure_no_row(ctx: ToolContext) -> None:
@@ -54,7 +61,7 @@ async def test_log_event_validation_failure_no_row(ctx: ToolContext) -> None:
     )
     assert not res.ok
     assert "amount_ml" in (res.error or "")
-    assert ctx.db.find_last_event("baby", "feed") is None
+    assert ctx.repo.find_last_event("baby", "feed") is None
 
 
 async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
@@ -66,7 +73,7 @@ async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
     assert first.ok and "⚠" not in (first.confirmation or "")
     later_ts = NOW + timedelta(minutes=4)
     later_ctx = ToolContext(
-        db=ctx.db,
+        repo=ctx.repo,
         obsidian=ctx.obsidian,
         clock=FrozenClock(later_ts),
         tz=ctx.tz,
@@ -81,8 +88,9 @@ async def test_log_event_dedupe_warning(ctx: ToolContext) -> None:
     assert second.ok
     assert "⚠" in (second.confirmation or "")
     assert "kept yours" in (second.confirmation or "").lower()
-    # both rows persisted
-    assert len(ctx.db._conn.execute("SELECT id FROM events WHERE type='feed'").fetchall()) == 2
+    # both rows persisted (dedupe warns but does not drop the second row)
+    feeds = ctx.repo.daily_summary("baby", NOW.date(), TZ)
+    assert len([e for e in feeds if e.type == "feed"]) == 2
 
 
 async def test_log_event_future_ts_rejected(ctx: ToolContext) -> None:
@@ -116,7 +124,7 @@ async def test_query_log_feed_total_with_rows(ctx: ToolContext) -> None:
             "food": "formula",
         },
         ToolContext(
-            db=ctx.db,
+            repo=ctx.repo,
             obsidian=ctx.obsidian,
             clock=FrozenClock(NOW + timedelta(hours=2)),
             tz=ctx.tz,
@@ -146,7 +154,7 @@ async def test_query_log_time_since_last(ctx: ToolContext) -> None:
             "amount_ml": 100,
         },
         ToolContext(
-            db=ctx.db,
+            repo=ctx.repo,
             obsidian=ctx.obsidian,
             clock=FrozenClock(NOW - timedelta(hours=2)),
             tz=ctx.tz,
@@ -187,7 +195,7 @@ async def test_edit_last_updates_row_and_obsidian(ctx: ToolContext, tmp_path: Pa
     edit_res = await dispatch_tool("edit_last", {"type": "feed", "fields": {"amount_ml": 100}}, ctx)
     assert edit_res.ok
     assert "100" in (edit_res.confirmation or "")
-    last = ctx.db.find_last_event("baby", "feed")
+    last = ctx.repo.find_last_event("baby", "feed")
     assert last is not None and last.amount_ml == 100
     md = (tmp_path / "vault" / "Baby Log" / "2026-05-28.md").read_text(encoding="utf-8")
     assert "100ml" in md and "130ml" not in md
@@ -214,7 +222,7 @@ async def test_edit_last_future_ts_rejected(ctx: ToolContext) -> None:
     res = await dispatch_tool("edit_last", {"fields": {"ts": far_future}}, ctx)
     assert not res.ok
     # original event unchanged
-    last = ctx.db.find_last_event("baby", "feed")
+    last = ctx.repo.find_last_event("baby", "feed")
     assert last is not None and last.amount_ml == 130
 
 
@@ -283,7 +291,7 @@ async def test_query_hydration_low_carries_disclaimer(ctx: ToolContext) -> None:
 async def test_query_hydration_disclaimer_hebrew(ctx: ToolContext) -> None:
     await _log(ctx, "diaper", NOW - timedelta(hours=2), diaper="wet")
     he_ctx = ToolContext(
-        db=ctx.db,
+        repo=ctx.repo,
         obsidian=ctx.obsidian,
         clock=ctx.clock,
         tz=TZ,
@@ -298,7 +306,7 @@ async def test_query_hydration_disclaimer_hebrew(ctx: ToolContext) -> None:
 
 
 async def test_query_next_nap_with_dob(ctx: ToolContext) -> None:
-    ctx.db.upsert_baby_profile("baby", {"dob": "2026-05-14"})  # 2 weeks old at NOW
+    ctx.repo.upsert_baby_profile("baby", {"dob": "2026-05-14"})  # 2 weeks old at NOW
     await _log(ctx, "sleep_end", NOW - timedelta(minutes=40))
     res = await dispatch_tool("query_log", {"metric": "next_nap"}, ctx)
     assert res.ok and res.data is not None
@@ -307,7 +315,7 @@ async def test_query_next_nap_with_dob(ctx: ToolContext) -> None:
 
 
 async def test_query_time_awake_nearing_window(ctx: ToolContext) -> None:
-    ctx.db.upsert_baby_profile("baby", {"dob": "2026-05-14"})
+    ctx.repo.upsert_baby_profile("baby", {"dob": "2026-05-14"})
     await _log(ctx, "sleep_end", NOW - timedelta(minutes=90))
     res = await dispatch_tool("query_log", {"metric": "time_awake"}, ctx)
     assert res.ok and res.data is not None

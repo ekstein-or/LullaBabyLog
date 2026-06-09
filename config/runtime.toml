@@ -113,6 +113,16 @@ auto_enroll = true
 # Hard cap on caregivers per family; enrollment past this is refused.
 max_members = 8
 
+# Multi-family bounds (Phase 1). A bot may serve many groups, each its own
+# family. `max_families` is the HARD GLOBAL cap — the budget lever: once this
+# many families exist, an unknown group is refused (dropped silently). It bounds
+# total spend by bounding the number of families, not by squeezing each one.
+max_families = 25
+
+# Per-group rate limit on enrol/provision attempts within a rolling hour — a
+# denial-of-wallet backstop so one chat cannot spam family creation/enrolment.
+enroll_rate_per_hour = 20
+
 # Optional display name for the family (e.g. "The Cohen family"). Unset by
 # default.
 # family_name = "The Cohen family"

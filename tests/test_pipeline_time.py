@@ -58,7 +58,7 @@ async def test_just_now_resolves_to_clock(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     deps = _deps(tmp_path, now)
     await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml just now", deps=deps)
-    event = deps.db.find_last_event("baby", "feed")
+    event = deps.family_repo(1).find_last_event("baby", "feed")
     assert event is not None
     assert event.ts == now
 
@@ -67,7 +67,7 @@ async def test_an_hour_ago_resolves_to_offset(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     deps = _deps(tmp_path, now)
     await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml an hour ago", deps=deps)
-    event = deps.db.find_last_event("baby", "feed")
+    event = deps.family_repo(1).find_last_event("baby", "feed")
     assert event is not None
     assert event.ts == now - timedelta(hours=1)
 
@@ -76,7 +76,7 @@ async def test_at_h_m_resolves_to_today_local(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     deps = _deps(tmp_path, now)
     await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml at 12:15", deps=deps)
-    event = deps.db.find_last_event("baby", "feed")
+    event = deps.family_repo(1).find_last_event("baby", "feed")
     assert event is not None
     assert event.ts.astimezone(TZ).strftime("%H:%M") == "12:15"
     assert event.ts.astimezone(TZ).date() == now.date()
@@ -91,7 +91,7 @@ async def test_dst_spring_forward_ts_round_trips(tmp_path: Path) -> None:
     for moment in (before, after):
         deps = _deps(tmp_path / f"d-{moment.hour}", moment)
         await handle_message(chat_id=1, user_id=22222222, text="fed him 130ml just now", deps=deps)
-        event = deps.db.find_last_event("baby", "feed")
+        event = deps.family_repo(1).find_last_event("baby", "feed")
         assert event is not None
         assert event.ts == moment
 
@@ -109,7 +109,7 @@ async def test_future_ts_more_than_5_min_rejected(tmp_path: Path) -> None:
         )
     ]
     await handle_message(chat_id=1, user_id=22222222, text="fed 100ml", deps=deps)
-    assert deps.db.find_last_event("baby", "feed") is None
+    assert deps.family_repo(1).find_last_event("baby", "feed") is None
 
 
 def test_naive_datetime_rejected_at_model() -> None:

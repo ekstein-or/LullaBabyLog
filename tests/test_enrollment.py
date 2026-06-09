@@ -68,7 +68,10 @@ def db(tmp_path: Path) -> Database:
 
 def _resolver(db: Database, family: FamilyConfig | None = None) -> IdentityResolver:
     return IdentityResolver(
-        db=db, settings=_settings(), family=family if family is not None else FamilyConfig()
+        db=db,
+        settings=_settings(),
+        family=family if family is not None else FamilyConfig(),
+        clock=FrozenClock(NOW),
     )
 
 
@@ -219,7 +222,7 @@ async def test_full_enroll_then_replay_logs_event(tmp_path: Path) -> None:
     replies = [call.args[0] for call in u2.effective_message.reply_text.call_args_list]
     assert any("Dad joined" in r for r in replies)  # announcement
     assert any("120 ml" in r for r in replies)  # replayed feed confirmation
-    event = deps.db.find_last_event("baby", "feed")
+    event = deps.family_repo(GROUP).find_last_event("baby", "feed")
     assert event is not None and event.logged_by == "Dad"
     assert deps.db.find_caregiver(GROUP, 555) is not None
     assert deps.db.get_enrollment_state(GROUP, 555) is None
@@ -259,7 +262,7 @@ async def test_enrolled_caregiver_logs_normally_next_time(tmp_path: Path) -> Non
     await on_text_message(update, ctx)
     # No enrollment prompt — straight to logging, attributed to Mom.
     assert deps.db.get_enrollment_state(GROUP, 555) is None
-    event = deps.db.find_last_event("baby", "feed")
+    event = deps.family_repo(GROUP).find_last_event("baby", "feed")
     assert event is not None and event.logged_by == "Mom"
 
 

@@ -27,7 +27,6 @@ from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
 from agent.config import ProfileViewCopy, SetupCopy, VoiceConfig
-from agent.db import Database
 from agent.lang import looks_hebrew
 from agent.models import (
     ALLOWED_GENDERS,
@@ -35,6 +34,7 @@ from agent.models import (
     SetBabyProfileArgs,
 )
 from agent.obsidian import ObsidianWriter
+from agent.repository import FamilyRepository
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ class StepResult:
 
 
 def start_setup(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     *,
@@ -120,22 +120,22 @@ def start_setup(
     _REQUEST_OBSIDIAN.set(obsidian)
     _REQUEST_TZ.set(tz)
     copy = voice.setup.he if hebrew else voice.setup.en
-    primary = db.get_baby_profile(_DEFAULT_BABY_KEY)
+    primary = repo.get_baby_profile(_DEFAULT_BABY_KEY)
     if primary.setup_complete_at is not None:
         return StepResult(reply=copy.already_complete, done=True)
-    db.upsert_onboarding_state(chat_id, _DEFAULT_BABY_KEY, step=STEP_NAME)
+    repo.upsert_onboarding_state(chat_id, _DEFAULT_BABY_KEY, step=STEP_NAME)
     return StepResult(reply=copy.intro)
 
 
 def view_profile(
-    db: Database,
+    repo: FamilyRepository,
     voice: VoiceConfig,
     *,
     hebrew: bool,
 ) -> str:
     """Render `/profile` for one or all babies."""
     view = voice.profile_view.he if hebrew else voice.profile_view.en
-    profiles = db.list_baby_profiles()
+    profiles = repo.list_baby_profiles()
     populated = [
         p
         for p in profiles
@@ -157,16 +157,16 @@ def view_profile(
     return "\n".join(lines)
 
 
-def has_active_setup(db: Database, chat_id: int) -> bool:
+def has_active_setup(repo: FamilyRepository, chat_id: int) -> bool:
     """Cheap probe used by the text handler to decide routing."""
     for key in (_DEFAULT_BABY_KEY, _SECOND_BABY_KEY):
-        if db.get_onboarding_state(chat_id, key) is not None:
+        if repo.get_onboarding_state(chat_id, key) is not None:
             return True
     return False
 
 
 def handle_step(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     *,
@@ -185,21 +185,21 @@ def handle_step(
     cleaned = text.strip()
     if not cleaned:
         return None
-    state = _active_state(db, chat_id)
+    state = _active_state(repo, chat_id)
     if state is None:
         return None
     hebrew = looks_hebrew(cleaned)
     copy = voice.setup.he if hebrew else voice.setup.en
     if cleaned.lower() in _CANCEL_TOKENS or cleaned in _CANCEL_TOKENS:
-        _abort(db, chat_id)
+        _abort(repo, chat_id)
         return StepResult(reply=copy.cancelled, cancelled=True)
     step = str(state["step"])
     handler = _STEP_HANDLERS.get(step)
     if handler is None:
         logger.error("onboarding state has unknown step: %s", step)
-        _abort(db, chat_id)
+        _abort(repo, chat_id)
         return StepResult(reply=copy.cancelled, cancelled=True)
-    result: StepResult = handler(db, clock, voice, copy, state, chat_id, cleaned, hebrew)
+    result: StepResult = handler(repo, clock, voice, copy, state, chat_id, cleaned, hebrew)
     return result
 
 
@@ -207,7 +207,7 @@ def handle_step(
 
 
 def _handle_name(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -218,19 +218,19 @@ def _handle_name(
 ) -> StepResult:
     baby_key = str(state["baby_key"])
     if _is_skip(text):
-        db.upsert_onboarding_state(chat_id, baby_key, step=STEP_GENDER)
+        repo.upsert_onboarding_state(chat_id, baby_key, step=STEP_GENDER)
         return StepResult(reply=copy.gender.format(name_suffix=""))
     name = _normalize_name(text)
     if name is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(
+    repo.upsert_onboarding_state(
         chat_id, baby_key, step=STEP_GENDER, pending={"pending_name": name}
     )
     return StepResult(reply=copy.gender.format(name_suffix=f", {name}"))
 
 
 def _handle_gender(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -241,19 +241,19 @@ def _handle_gender(
 ) -> StepResult:
     baby_key = str(state["baby_key"])
     if _is_skip(text):
-        db.upsert_onboarding_state(chat_id, baby_key, step=STEP_DOB)
+        repo.upsert_onboarding_state(chat_id, baby_key, step=STEP_DOB)
         return StepResult(reply=copy.dob)
     gender = _normalize_gender(text)
     if gender is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(
+    repo.upsert_onboarding_state(
         chat_id, baby_key, step=STEP_DOB, pending={"pending_gender": gender}
     )
     return StepResult(reply=copy.dob)
 
 
 def _handle_dob(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -264,19 +264,19 @@ def _handle_dob(
 ) -> StepResult:
     baby_key = str(state["baby_key"])
     if _is_skip(text):
-        db.upsert_onboarding_state(chat_id, baby_key, step=STEP_WEIGHT)
+        repo.upsert_onboarding_state(chat_id, baby_key, step=STEP_WEIGHT)
         return StepResult(reply=copy.weight)
     dob = _normalize_dob(text)
     if dob is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(
+    repo.upsert_onboarding_state(
         chat_id, baby_key, step=STEP_WEIGHT, pending={"pending_dob": dob.isoformat()}
     )
     return StepResult(reply=copy.weight)
 
 
 def _handle_weight(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -287,19 +287,19 @@ def _handle_weight(
 ) -> StepResult:
     baby_key = str(state["baby_key"])
     if _is_skip(text):
-        db.upsert_onboarding_state(chat_id, baby_key, step=STEP_HEIGHT)
+        repo.upsert_onboarding_state(chat_id, baby_key, step=STEP_HEIGHT)
         return StepResult(reply=copy.height)
     grams = _normalize_weight_g(text)
     if grams is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(
+    repo.upsert_onboarding_state(
         chat_id, baby_key, step=STEP_HEIGHT, pending={"pending_weight_g": grams}
     )
     return StepResult(reply=copy.height)
 
 
 def _handle_height(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -310,19 +310,19 @@ def _handle_height(
 ) -> StepResult:
     baby_key = str(state["baby_key"])
     if _is_skip(text):
-        db.upsert_onboarding_state(chat_id, baby_key, step=STEP_TWINS)
+        repo.upsert_onboarding_state(chat_id, baby_key, step=STEP_TWINS)
         return StepResult(reply=copy.twins)
     cm = _normalize_height_cm(text)
     if cm is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(
+    repo.upsert_onboarding_state(
         chat_id, baby_key, step=STEP_TWINS, pending={"pending_height_cm": cm}
     )
     return StepResult(reply=copy.twins)
 
 
 def _handle_twins(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -333,16 +333,16 @@ def _handle_twins(
 ) -> StepResult:
     answer = text.strip().lower()
     if answer in _NO_TOKENS or _is_skip(text):
-        return _finalize_primary(db, clock, voice, copy, state, chat_id)
+        return _finalize_primary(repo, clock, voice, copy, state, chat_id)
     if answer in _YES_TOKENS:
-        _finalize_primary_state(db, clock, voice, state, chat_id)
-        db.upsert_onboarding_state(chat_id, _SECOND_BABY_KEY, step=STEP_BABY2_NAME)
+        _finalize_primary_state(repo, clock, voice, state, chat_id)
+        repo.upsert_onboarding_state(chat_id, _SECOND_BABY_KEY, step=STEP_BABY2_NAME)
         return StepResult(reply=copy.twin_intro)
     return StepResult(reply=copy.unrecognized)
 
 
 def _handle_baby2_name(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -352,12 +352,12 @@ def _handle_baby2_name(
     hebrew: bool,
 ) -> StepResult:
     return _generic_second_step(
-        db, clock, voice, copy, state, chat_id, text, hebrew, _handle_name, STEP_BABY2_GENDER
+        repo, clock, voice, copy, state, chat_id, text, hebrew, _handle_name, STEP_BABY2_GENDER
     )
 
 
 def _handle_baby2_gender(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -367,12 +367,12 @@ def _handle_baby2_gender(
     hebrew: bool,
 ) -> StepResult:
     return _generic_second_step(
-        db, clock, voice, copy, state, chat_id, text, hebrew, _handle_gender, STEP_BABY2_DOB
+        repo, clock, voice, copy, state, chat_id, text, hebrew, _handle_gender, STEP_BABY2_DOB
     )
 
 
 def _handle_baby2_dob(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -382,12 +382,12 @@ def _handle_baby2_dob(
     hebrew: bool,
 ) -> StepResult:
     return _generic_second_step(
-        db, clock, voice, copy, state, chat_id, text, hebrew, _handle_dob, STEP_BABY2_WEIGHT
+        repo, clock, voice, copy, state, chat_id, text, hebrew, _handle_dob, STEP_BABY2_WEIGHT
     )
 
 
 def _handle_baby2_weight(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -397,12 +397,12 @@ def _handle_baby2_weight(
     hebrew: bool,
 ) -> StepResult:
     return _generic_second_step(
-        db, clock, voice, copy, state, chat_id, text, hebrew, _handle_weight, STEP_BABY2_HEIGHT
+        repo, clock, voice, copy, state, chat_id, text, hebrew, _handle_weight, STEP_BABY2_HEIGHT
     )
 
 
 def _handle_baby2_height(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -416,14 +416,14 @@ def _handle_baby2_height(
     baby_key = str(state["baby_key"])
     # Reuse _handle_height for normalization then finalize.
     if _is_skip(text):
-        return _finalize_second(db, clock, voice, copy, state, chat_id)
+        return _finalize_second(repo, clock, voice, copy, state, chat_id)
     cm = _normalize_height_cm(text)
     if cm is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(
+    repo.upsert_onboarding_state(
         chat_id, baby_key, step=STEP_BABY2_HEIGHT, pending={"pending_height_cm": cm}
     )
-    return _finalize_second(db, clock, voice, copy, state, chat_id)
+    return _finalize_second(repo, clock, voice, copy, state, chat_id)
 
 
 _STEP_HANDLERS = {
@@ -445,35 +445,35 @@ _STEP_HANDLERS = {
 
 
 def _finalize_primary(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
     state: dict[str, object],
     chat_id: int,
 ) -> StepResult:
-    name = _finalize_primary_state(db, clock, voice, state, chat_id)
+    name = _finalize_primary_state(repo, clock, voice, state, chat_id)
     if name:
         return StepResult(reply=copy.done_with_name.format(name=name), done=True)
     return StepResult(reply=copy.done, done=True)
 
 
 def _finalize_primary_state(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     state: dict[str, object],
     chat_id: int,
 ) -> str | None:
     baby_key = str(state["baby_key"])
-    _persist_pending_to_profile(db, clock, baby_key, state)
-    db.clear_onboarding_state(chat_id, baby_key)
-    profile = db.get_baby_profile(baby_key)
+    _persist_pending_to_profile(repo, clock, baby_key, state)
+    repo.clear_onboarding_state(chat_id, baby_key)
+    profile = repo.get_baby_profile(baby_key)
     return profile.consented_name
 
 
 def _finalize_second(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -481,9 +481,9 @@ def _finalize_second(
     chat_id: int,
 ) -> StepResult:
     baby_key = str(state["baby_key"])
-    _persist_pending_to_profile(db, clock, baby_key, state)
-    db.clear_onboarding_state(chat_id, baby_key)
-    profile = db.get_baby_profile(baby_key)
+    _persist_pending_to_profile(repo, clock, baby_key, state)
+    repo.clear_onboarding_state(chat_id, baby_key)
+    profile = repo.get_baby_profile(baby_key)
     if profile.consented_name:
         return StepResult(
             reply=copy.done_with_name.format(name=profile.consented_name), done=True
@@ -492,7 +492,7 @@ def _finalize_second(
 
 
 def _persist_pending_to_profile(
-    db: Database, clock: Clock, baby_key: str, state: dict[str, object]
+    repo: FamilyRepository, clock: Clock, baby_key: str, state: dict[str, object]
 ) -> None:
     """Translate the pending_* columns into an upsert + set setup_complete_at.
 
@@ -522,15 +522,15 @@ def _persist_pending_to_profile(
         from agent.tools import _intent_fields_to_columns  # noqa: PLC0415
 
         column_fields.update(_intent_fields_to_columns(args.fields, clock.now()))
-    old_profile = db.get_baby_profile(baby_key)
-    db.upsert_baby_profile(baby_key, column_fields)
+    old_profile = repo.get_baby_profile(baby_key)
+    repo.upsert_baby_profile(baby_key, column_fields)
     # The Obsidian mirror is best-effort. A vault-permission / disk error
     # must NOT prevent setup from finalizing — the profile already lives
     # in SQLite at this point, and dropping the user back to "Didn't
     # catch that" because the mirror failed is far worse UX than a missed
     # markdown write that the operator can replay later.
     try:
-        _mirror_after_finalize(db, clock, baby_key, old_profile)
+        _mirror_after_finalize(repo, clock, baby_key, old_profile)
     except Exception:
         logger.exception(
             "profile mirror failed during /setup finalize for baby_key=%s; "
@@ -540,24 +540,24 @@ def _persist_pending_to_profile(
 
 
 def _mirror_after_finalize(
-    db: Database, clock: Clock, baby_key: str, old: BabyProfile
+    repo: FamilyRepository, clock: Clock, baby_key: str, old: BabyProfile
 ) -> None:
     """Write the Obsidian profile + growth deltas, if a writer was provided."""
     obsidian = _REQUEST_OBSIDIAN.get()
     tz = _REQUEST_TZ.get()
     if obsidian is None or tz is None:
         return
-    new = db.get_baby_profile(baby_key)
+    new = repo.get_baby_profile(baby_key)
     from agent.tools import (  # noqa: PLC0415
         ToolContext,
         mirror_profile_change,
     )
 
     # ``ToolContext`` carries the bits mirror_profile_change reads from:
-    # the db, the obsidian writer, the clock, the tz, and a logged_by
+    # the repo, the obsidian writer, the clock, the tz, and a logged_by
     # string. The voice/runtime defaults are pulled from disk.
     ctx = ToolContext(
-        db=db,
+        repo=repo,
         obsidian=obsidian,
         clock=clock,
         tz=tz,
@@ -568,7 +568,7 @@ def _mirror_after_finalize(
 
 
 def _generic_second_step(
-    db: Database,
+    repo: FamilyRepository,
     clock: Clock,
     voice: VoiceConfig,
     copy: SetupCopy,
@@ -584,13 +584,13 @@ def _generic_second_step(
     """
     baby_key = str(state["baby_key"])
     if _is_skip(text):
-        db.upsert_onboarding_state(chat_id, baby_key, step=next_step)
+        repo.upsert_onboarding_state(chat_id, baby_key, step=next_step)
         return _next_step_prompt(voice, copy, hebrew, next_step)
     step = str(state["step"])
     pending = _parse_baby2_pending(step, text)
     if pending is None:
         return StepResult(reply=copy.unrecognized)
-    db.upsert_onboarding_state(chat_id, baby_key, step=next_step, pending=pending)
+    repo.upsert_onboarding_state(chat_id, baby_key, step=next_step, pending=pending)
     return _next_step_prompt(voice, copy, hebrew, next_step)
 
 
@@ -631,15 +631,15 @@ def _next_step_prompt(
 # --- helpers --------------------------------------------------------------
 
 
-def _abort(db: Database, chat_id: int) -> None:
-    db.clear_onboarding_state(chat_id, _DEFAULT_BABY_KEY)
-    db.clear_onboarding_state(chat_id, _SECOND_BABY_KEY)
+def _abort(repo: FamilyRepository, chat_id: int) -> None:
+    repo.clear_onboarding_state(chat_id, _DEFAULT_BABY_KEY)
+    repo.clear_onboarding_state(chat_id, _SECOND_BABY_KEY)
 
 
-def _active_state(db: Database, chat_id: int) -> dict[str, object] | None:
+def _active_state(repo: FamilyRepository, chat_id: int) -> dict[str, object] | None:
     """Return the most-recently-touched onboarding row for ``chat_id``."""
-    primary = db.get_onboarding_state(chat_id, _DEFAULT_BABY_KEY)
-    secondary = db.get_onboarding_state(chat_id, _SECOND_BABY_KEY)
+    primary = repo.get_onboarding_state(chat_id, _DEFAULT_BABY_KEY)
+    secondary = repo.get_onboarding_state(chat_id, _SECOND_BABY_KEY)
     if secondary is not None:
         return secondary
     return primary

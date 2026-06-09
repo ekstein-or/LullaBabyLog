@@ -35,6 +35,7 @@ from agent.lang import looks_hebrew
 from agent.llm import LLMError, LLMProvider, LLMResponse, ToolCall
 from agent.obsidian import ObsidianWriter
 from agent.prompts import PromptContext, ReplyLanguage, build_system_prompt
+from agent.repository import FamilyRepository
 from agent.tools import TOOL_SCHEMAS, ToolContext, ToolResult, dispatch_tool
 from agent.transcribe import Transcriber
 
@@ -45,7 +46,8 @@ logger = logging.getLogger(__name__)
 class PipelineDeps:
     llm: LLMProvider
     db: Database
-    obsidian: ObsidianWriter
+    # Optional (§15): self-host writes the Obsidian vault; hosted sets None.
+    obsidian: ObsidianWriter | None
     settings: Settings
     clock: Clock
     tz: ZoneInfo
@@ -67,9 +69,25 @@ class PipelineDeps:
     def identity(self) -> IdentityResolver:
         if self._identity is None:
             self._identity = IdentityResolver(
-                db=self.db, settings=self.settings, family=self.runtime.family
+                db=self.db,
+                settings=self.settings,
+                family=self.runtime.family,
+                clock=self.clock,
             )
         return self._identity
+
+    def family_repo(self, chat_id: int) -> FamilyRepository:
+        """A :class:`FamilyRepository` bound to the family owning ``chat_id``.
+
+        Resolution is idempotent: a chat that reached this point has already
+        passed ``authorize()`` (which provisions the family under the global
+        cap / rate limit, or accepts a known one), so the family exists. The
+        CLI/test path has no authorize gate, so we get-or-create here — that
+        path is single-family and trusted, and the cap is enforced only at the
+        Telegram boundary.
+        """
+        family = self.db.get_or_create_family(chat_id, name=self.runtime.family.family_name)
+        return FamilyRepository(self.db, family.id)
 
     def chat_lock(self, chat_id: int) -> asyncio.Lock:
         lock = self._chat_locks.get(chat_id)
@@ -88,9 +106,10 @@ async def handle_message(*, chat_id: int, user_id: int, text: str, deps: Pipelin
 
 
 async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: PipelineDeps) -> str:
-    logged_by = deps.identity.display_name(user_id)
+    repo = deps.family_repo(chat_id)
+    logged_by = deps.identity.display_name(chat_id, user_id)
     now_local = deps.clock.now().astimezone(deps.tz)
-    profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
+    profile = repo.get_baby_profile(deps.settings.BABY_NAME)
     reply_language: ReplyLanguage = "he" if looks_hebrew(text) else "en"
     prompt_ctx = PromptContext(
         now_local=now_local,
@@ -98,7 +117,7 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
         sender_name=logged_by,
         baby=deps.settings.BABY_NAME,
         reply_language=reply_language,
-        first_event_today=_is_first_event_today(deps, now_local),
+        first_event_today=_is_first_event_today(repo, deps, now_local),
         consented_name=profile.consented_name if profile.name_known else None,
         name_offer_outstanding=profile.name_offer_outstanding,
         optional_fields_offered=profile.optional_fields_offered_at is not None,
@@ -109,11 +128,11 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
     )
     system_prompt = build_system_prompt(prompt_ctx, deps.voice)
 
-    history = _load_history(deps.db, chat_id, deps.settings.WORKING_MEMORY_TURNS)
+    history = _load_history(repo, chat_id, deps.settings.WORKING_MEMORY_TURNS)
     messages: list[dict[str, Any]] = [*history, {"role": "user", "content": text}]
 
     tool_ctx = ToolContext(
-        db=deps.db,
+        repo=repo,
         obsidian=deps.obsidian,
         clock=deps.clock,
         tz=deps.tz,
@@ -158,12 +177,12 @@ async def _handle_message_locked(chat_id: int, user_id: int, text: str, deps: Pi
     if not any_tool_invoked and not final_text:
         return ""
 
-    _persist_turn(deps.db, chat_id, text, final_text, deps.runtime.working_memory_char_budget)
+    _persist_turn(repo, chat_id, text, final_text, deps.runtime.working_memory_char_budget)
     return final_text
 
 
-def _load_history(db: Database, chat_id: int, turns: int) -> list[dict[str, Any]]:
-    raw = db.load_working_memory(chat_id, n_turns=turns)
+def _load_history(repo: FamilyRepository, chat_id: int, turns: int) -> list[dict[str, Any]]:
+    raw = repo.load_working_memory(chat_id, n_turns=turns)
     return [{"role": role, "content": content} for role, content in raw]
 
 
@@ -286,7 +305,7 @@ def _looks_like_meta_silence(text: str) -> bool:
     return not (has_digit or has_emoji)
 
 
-def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
+def _is_first_event_today(repo: FamilyRepository, deps: PipelineDeps, now_local: Any) -> bool:
     """Cheap signal the voice layer uses to pick a soft opener ('Morning.').
 
     Counts rows in ``events`` whose local-day equals today. If zero, the
@@ -294,7 +313,7 @@ def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
     call needed.
     """
     try:
-        events = deps.db.daily_summary(deps.settings.BABY_NAME, now_local.date(), deps.tz)
+        events = repo.daily_summary(deps.settings.BABY_NAME, now_local.date(), deps.tz)
     except Exception:  # never let the voice signal break the pipeline
         logger.debug("first-of-day check failed; assuming not first", exc_info=True)
         return False
@@ -302,12 +321,12 @@ def _is_first_event_today(deps: PipelineDeps, now_local: Any) -> bool:
 
 
 def _persist_turn(
-    db: Database, chat_id: int, user_text: str, assistant_text: str, char_budget: int
+    repo: FamilyRepository, chat_id: int, user_text: str, assistant_text: str, char_budget: int
 ) -> None:
-    db.append_working_memory(chat_id, "user", user_text)
+    repo.append_working_memory(chat_id, "user", user_text)
     if assistant_text:
-        db.append_working_memory(chat_id, "assistant", assistant_text)
-    db.trim_working_memory(chat_id, char_budget)
+        repo.append_working_memory(chat_id, "assistant", assistant_text)
+    repo.trim_working_memory(chat_id, char_budget)
 
 
 __all__ = [

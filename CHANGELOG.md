@@ -9,6 +9,25 @@ While we are pre-1.0, breaking changes bump the minor version.
 ## [Unreleased]
 
 ### Added
+- **Multi-family (Phase 1 multi-tenant on SQLite)** — one bot can now serve many
+  Telegram groups, each its own family, fully isolated. An unknown group
+  auto-enrolls on first contact, bounded by a hard global family-count cap
+  (`[family].max_families`) and a per-group enrol rate limit
+  (`[family].enroll_rate_per_hour`); `/lock` or `[family].auto_enroll = false`
+  reverts to strict "known groups only" (unknown groups/senders dropped
+  silently). The one new safety invariant is **cross-family data isolation**: all
+  tenant-scoped persistence flows through a `FamilyRepository(family_id)`
+  (`agent/repository.py`) over a `StorageBackend`, so a query can't omit its
+  tenant filter (flagship test: `tests/test_repository.py`). The six data tables
+  gain `family_id`; the schema is now owned by a **forward-only migration runner**
+  (`agent/migrations.py`) that also backfills the existing single family. New
+  `DEPLOYMENT_MODE` (`self_host` default writes the Obsidian vault; `hosted`
+  drops it) and a telemetry export **allowlist** (`agent/telemetry.py`). The
+  persistence layer stays synchronous; per-family behaviour is unchanged.
+  `TELEGRAM_GROUP_ID`/`SENDER_MAP` are now the optional self-host *primary*-family
+  seed, no longer the authorization gate. See
+  `docs/plans/MULTI_TENANT_PLAN.md` §18 Phase 1.
+
 - **Voice notes (opt-in, off by default)** — Telegram voice messages are
   transcribed **locally** (Whisper via `faster-whisper`, in the optional `voice`
   dependency group) and run through the existing pipeline. Per-language models: a

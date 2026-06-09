@@ -99,7 +99,7 @@ async def on_text_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         _log_unauthorized(deps, chat, user, decision)
         return
 
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
 
     try:
@@ -153,7 +153,7 @@ def _enroll_copy(deps: PipelineDeps, text: str | None) -> EnrollmentCopy:
 def _chat_language(deps: PipelineDeps, chat_id: int) -> str:
     """Best-effort language for messages that have no text of their own yet
     (e.g. a transcription failure). Peeks the chat's most recent message."""
-    raw = deps.db.load_working_memory(chat_id, n_turns=1)
+    raw = deps.family_repo(chat_id).load_working_memory(chat_id, n_turns=1)
     if not raw:
         return "en"
     return "he" if looks_hebrew(raw[-1][1]) else "en"
@@ -204,7 +204,7 @@ async def on_voice_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         await _safe_reply(message, too_long if transcript is None else failed, source="voice")
         return
 
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=f"[voice] {transcript}")
     try:
         reply = await handle_message(chat_id=chat.id, user_id=user.id, text=transcript, deps=deps)
@@ -333,11 +333,12 @@ async def _maybe_handle_enrollment(
 
 async def _maybe_handle_onboarding(deps: PipelineDeps, message: Any, chat_id: int) -> bool:
     """Returns True if an /setup step handled the message (caller should skip the pipeline)."""
-    if not has_active_setup(deps.db, chat_id):
+    repo = deps.family_repo(chat_id)
+    if not has_active_setup(repo, chat_id):
         return False
     try:
         step = handle_step(
-            deps.db,
+            repo,
             deps.clock,
             deps.voice,
             chat_id=chat_id,
@@ -430,12 +431,12 @@ async def on_setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
         result = start_setup(
-            deps.db,
+            deps.family_repo(chat.id),
             deps.clock,
             deps.voice,
             chat_id=chat.id,
@@ -466,11 +467,11 @@ async def on_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
-        text = view_profile(deps.db, deps.voice, hebrew=hebrew)
+        text = view_profile(deps.family_repo(chat.id), deps.voice, hebrew=hebrew)
     except Exception:
         logger.exception("/profile render failed")
         return
@@ -516,18 +517,20 @@ async def on_checkup(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     hebrew = looks_hebrew(message.text or "")
     try:
         days = _parse_checkup_days(message.text)
         end = deps.clock.now().astimezone(deps.tz).date()
         start = end - timedelta(days=days - 1)
-        summary = build_checkup(deps.db, deps.settings.BABY_NAME, start, end, deps.tz)
-        profile = deps.db.get_baby_profile(deps.settings.BABY_NAME)
+        repo = deps.family_repo(chat.id)
+        summary = build_checkup(repo, deps.settings.BABY_NAME, start, end, deps.tz)
+        profile = repo.get_baby_profile(deps.settings.BABY_NAME)
         copy = deps.voice.checkup.he if hebrew else deps.voice.checkup.en
         text = render_checkup(summary, profile, copy)
-        deps.obsidian.write_checkup(text, start, end)
+        if deps.obsidian is not None:
+            deps.obsidian.write_checkup(text, start, end)
     except Exception:
         logger.exception("/checkup failed")
         return
@@ -551,12 +554,12 @@ async def on_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
-    if has_active_setup(deps.db, chat.id):
+    if has_active_setup(deps.family_repo(chat.id), chat.id):
         try:
             handle_step(
-                deps.db,
+                deps.family_repo(chat.id),
                 deps.clock,
                 deps.voice,
                 chat_id=chat.id,
@@ -593,7 +596,7 @@ async def _reply_authorized_static(
     decision = deps.identity.authorize(chat.id, user.id)
     if not decision.accepted:
         return
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     text = he if looks_hebrew(message.text or "") else en
     log_outbound(chat_id=chat.id, source=source, text=text)
@@ -641,10 +644,10 @@ async def on_members(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not deps.identity.authorize(chat.id, user.id).accepted:
         return
-    gid = deps.identity.group_id
-    if gid is None:
-        return
-    sender = deps.identity.display_name(user.id)
+    # Multi-family: the chat IS the family. authorize() already confirmed the
+    # caller belongs to this group, so list its caregivers — not the primary's.
+    gid = chat.id
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     copy = _enroll_copy(deps, message.text)
     try:
@@ -678,10 +681,9 @@ async def on_lock(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not deps.identity.authorize(chat.id, user.id).accepted:
         return
-    gid = deps.identity.group_id
-    if gid is None:
-        return
-    sender = deps.identity.display_name(user.id)
+    # Multi-family: lock the caller's OWN family (this chat), not the primary.
+    gid = chat.id
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     parts = (message.text or "").split()
     reopen = len(parts) > 1 and parts[1].strip().lower() in ("open", "off", "unlock", "פתח")
@@ -713,11 +715,13 @@ async def on_iam(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if message is None or chat is None or user is None:
         return
-    gid = deps.identity.group_id
-    if gid is None or chat.id != gid:
-        return  # hard gate: only the authorized group, dropped silently otherwise
+    # Multi-family: /iam acts on the caller's own family (this group chat).
+    # Private (non-group) chats never have a family, so they are dropped.
+    if chat.id >= 0:
+        return
+    gid = chat.id
     copy = _enroll_copy(deps, message.text)
-    sender = deps.identity.display_name(user.id)
+    sender = deps.identity.display_name(chat.id, user.id)
     log_inbound(chat_id=chat.id, user_id=user.id, sender=sender, text=message.text)
     parts = (message.text or "").split(maxsplit=1)
     name = clean_display_name(parts[1]) if len(parts) > 1 else None

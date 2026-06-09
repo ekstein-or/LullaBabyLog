@@ -28,21 +28,23 @@ from agent.insights import (
     wake_window_for_age,
 )
 from agent.models import LogEventArgs
+from agent.repository import FamilyRepository
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
 
 
-def _db(tmp_path: Path) -> Database:
+def _db(tmp_path: Path) -> FamilyRepository:
     db = Database(tmp_path / "x.db", FrozenClock(NOW))
     db.init_schema()
-    return db
+    family = db.get_or_create_family(-100_100_100)
+    return FamilyRepository(db, family.id)
 
 
-def _log(db: Database, type_: str, ts: datetime, **fields: object) -> None:
+def _log(repo: FamilyRepository, type_: str, ts: datetime, **fields: object) -> None:
     payload: dict[str, object] = {"type": type_, "ts": ts.isoformat(), **fields}
     args = LogEventArgs.model_validate(payload, context={"now": ts})
-    db.insert_event(baby="baby", logged_by="Mom", args=args)
+    repo.insert_event(baby="baby", logged_by="Mom", args=args)
 
 
 # ---- age + wake windows --------------------------------------------------

@@ -20,6 +20,7 @@ from agent.models import LogEventArgs
 from agent.nudges import RuleState, decide_nudge, in_quiet_hours, run_nudge_job
 from agent.obsidian import ObsidianWriter
 from agent.pipeline import PipelineDeps
+from agent.repository import FamilyRepository
 from agent.stub_llm import StubLLMProvider
 
 TZ = ZoneInfo("Asia/Jerusalem")
@@ -242,7 +243,7 @@ async def test_run_nudge_job_sends_and_records(tmp_path: Path) -> None:
     db.init_schema()
     # A wet diaper 7h ago (07:00 local) → exceeds the 6h hydration threshold.
     old = NOW - timedelta(hours=7)
-    db.insert_event(
+    FamilyRepository(db, db.get_or_create_family(-100).id).insert_event(
         baby="baby",
         logged_by="Mom",
         args=LogEventArgs.model_validate(
@@ -270,7 +271,7 @@ async def test_run_nudge_job_sends_and_records(tmp_path: Path) -> None:
     await run_nudge_job(deps, send=_send)
     assert len(sent) == 1
     assert "07:00" in sent[0][1]  # {since} placeholder filled from the last wet diaper
-    assert db.count_nudges_since(-100, NOW - timedelta(days=1)) == 1
+    assert deps.family_repo(-100).count_nudges_since(-100, NOW - timedelta(days=1)) == 1
 
     # Second tick immediately: per-rule/global state now blocks a repeat.
     await run_nudge_job(deps, send=_send)

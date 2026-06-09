@@ -143,23 +143,35 @@ detected per message.
 
 ## 3. System design
 
+> **Phase 1 multi-tenant note.** Since this doc was first written, the bot
+> became **multi-family**: one process can serve many Telegram groups, each its
+> own family, fully isolated. All tenant-scoped persistence now flows through a
+> `FamilyRepository(family_id)` (`agent/repository.py`) over the SQLite backend,
+> the schema is owned by a forward-only migration runner (`agent/migrations.py`),
+> and the Obsidian writer is optional (selected by `DEPLOYMENT_MODE`). The
+> persistence layer stays **synchronous**. The product experience per family is
+> unchanged. See [`plans/MULTI_TENANT_PLAN.md`](plans/MULTI_TENANT_PLAN.md) §18
+> Phase 1. The sections below describe the per-family design; where they say
+> "the configured group / `SENDER_MAP`", read it as the self-host *primary*
+> family.
+
 ### 3.1 Topology
 
 A **single asynchronous Python process** using `python-telegram-bot` v22 in
 **long-polling** mode — no webhook, no public URL, works behind any home router.
-State lives in one SQLite file and one Obsidian vault folder, both on local
-disk.
+State lives in one SQLite file (tenant-scoped by `family_id`) and, in self-host
+mode, one Obsidian vault folder, both on local disk.
 
 ```
- Telegram group  ⇄  python-telegram-bot (long polling)
-                          │  (auth filter: group id + sender map)
+ Telegram group(s) ⇄  python-telegram-bot (long polling)
+                          │  (auth filter: chat→family_id; auto-enroll bounded)
                           ▼
-                   agent.pipeline  ── builds prompt, runs the tool loop
-                    ├─ agent.llm        Claude  | Ollama  | Stub  (tool calling)
-                    ├─ agent.tools      4 typed tools, Pydantic-validated
+                   agent.pipeline  ── resolves family, builds prompt, tool loop
+                    ├─ agent.llm         Claude  | Ollama  | Stub  (tool calling)
+                    ├─ agent.tools       4 typed tools, Pydantic-validated
                     │    └─ agent.insights / agent.summaries  (deterministic facts)
-                    ├─ agent.db         SQLite (WAL), parameterized
-                    └─ agent.obsidian   atomic daily-note / profile / growth writes
+                    ├─ agent.repository  FamilyRepository(family_id) → SQLite (WAL)
+                    └─ agent.obsidian    atomic note writes (self-host only)
                           ▲
         JobQueue ─────────┘   agent.scheduler (proactive)  +  agent.nudges (opt-in)
 ```
@@ -181,8 +193,12 @@ disk.
 | `agent/summaries.py`    | **Pure** date-range aggregation + checkup rendering (sleep paired across midnight).                                                                                                                |
 | `agent/nudges.py`       | Config-driven nudge engine: pure `decide_nudge` + an exception-isolated job.                                                                                                                       |
 | `agent/scheduler.py`    | Proactive daily check-in slots via the JobQueue.                                                                                                                                                   |
-| `agent/db.py`           | SQLite persistence (WAL); all queries parameterized; runtime column names come from literal whitelists.                                                                                            |
-| `agent/obsidian.py`     | Atomic, path-confined markdown writes (daily notes, Profile, Growth, Checkup).                                                                                                                     |
+| `agent/db.py`           | SQLite backend (`SqliteBackend`); data methods take `family_id` first; all queries parameterized; runtime column names come from literal whitelists.                                               |
+| `agent/repository.py`   | `StorageBackend` protocol + `FamilyRepository(family_id)` — the tenant seam; every data call injects `family_id` so a query can't omit its tenant filter.                                           |
+| `agent/migrations.py`   | Forward-only SQLite migration runner; owns the schema and the `family_id` backfill (table-rebuild dance + row-count verification).                                                                  |
+| `agent/telemetry.py`    | Telemetry export **allowlist** (the GDPR-trap guard): only identifiers/metadata may leave the process, never content or health values.                                                             |
+| `agent/identity.py`     | Maps a Telegram `(chat_id, user_id)` to a caregiver and makes the accept / enroll / reject decision; multi-family auto-enroll bounded by the global cap + per-group rate limit.                     |
+| `agent/obsidian.py`     | Atomic, path-confined markdown writes (daily notes, Profile, Growth, Checkup). Optional — `None` in `hosted` mode.                                                                                 |
 | `agent/onboarding.py`   | Persisted `/setup` state machine (incl. twins).                                                                                                                                                    |
 | `agent/config.py`       | All env settings + the four TOML config loaders, as frozen Pydantic models.                                                                                                                        |
 | `agent/clock.py`        | Injectable `Clock` (`SystemClock` / `FrozenClock`) so time is deterministic in tests.                                                                                                              |
@@ -194,7 +210,7 @@ disk.
 ### 3.3 Request lifecycle
 
 ```
-message ─▶ auth filter (chat id ∈ {GROUP}, sender ∈ SENDER_MAP)   ─ reject ─▶ (silent)
+message ─▶ auth filter (chat→family_id; member/auto-enroll, bounded)  ─ reject ─▶ (silent)
         ─▶ typing indicator
         ─▶ active /setup? ── yes ─▶ onboarding state machine ─▶ reply
         ─▶ acquire per-chat lock
@@ -234,14 +250,20 @@ structurally prevents hallucinated totals or trends.
 
 | Table              | Purpose                                                                                                                                                           |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `events`           | One row per logged care event (`baby, ts, logged_by, type, amount_ml, food, diaper, weight_g, note, created_at`). Indexed by `(baby, ts)` and `(baby, type, ts)`. |
-| `working_memory`   | Per-chat rolling conversation history (char-budgeted) for context.                                                                                                |
-| `baby_profiles`    | Consented profile per baby (name + `*_at` consent timestamps, gender, dob, weight, height, setup state).                                                          |
-| `onboarding_state` | Persisted `/setup` progress per chat/baby.                                                                                                                        |
-| `proactive_state`  | Last-sent timestamp per proactive slot (double-send guard across restarts).                                                                                       |
-| `nudge_log`        | One row per sent nudge — backs per-day ceilings and min-gaps.                                                                                                     |
+| `family`           | The tenant. One row per Telegram group (`telegram_group_id` UNIQUE, `enrollment_open` backs `/lock`). Its integer `id` is the `family_id` surrogate.              |
+| `caregivers`       | Per-family members (`family_id`, `telegram_user_id`, `display_name`, `role`, `status`) — replaces `SENDER_MAP` as the live roster.                                |
+| `events`           | One row per logged care event, scoped by `family_id` (`family_id, baby, ts, logged_by, type, …`). Indexed by `(family_id, baby, ts)` and `(family_id, baby, type, ts)`. |
+| `working_memory`   | Per-`(family_id, chat)` rolling conversation history (char-budgeted) for context.                                                                                 |
+| `baby_profiles`    | Consented profile per baby, unique per `(family_id, baby_key)`.                                                                                                    |
+| `onboarding_state` | Persisted `/setup` progress, keyed `(family_id, chat_id, baby_key)`.                                                                                               |
+| `proactive_state`  | Last-sent timestamp per `(family_id, chat_id, slot)` (double-send guard across restarts).                                                                          |
+| `nudge_log`        | One row per sent nudge (`family_id, chat_id, …`) — backs per-day ceilings and min-gaps.                                                                            |
+| `schema_migrations`| Applied forward-only migration versions (`agent/migrations.py`).                                                                                                  |
 
 
+Every tenant-scoped table carries `family_id` and is reached only through
+`FamilyRepository(family_id)`, which injects the tenant filter into every query —
+so one family can never read or write another's rows (`tests/test_repository.py`).
 Timestamps are stored as **absolute, timezone-aware ISO-8601 strings**; the
 timezone is pinned from the `TZ` config, never the host clock's zone.
 
@@ -288,24 +310,36 @@ ceiling, and min-gaps; logged to `nudge_log`. Off until opted in.
 
 ### 3.10 Security & safety boundaries
 
-1. **Authorization is a hard filter** — only the configured `TELEGRAM_GROUP_ID`
-  chat and senders in `SENDER_MAP` are processed; everything else is dropped
-   silently. (With no group configured, the bot runs in discovery mode and logs
-   ids to help setup; `/whoami` echoes only the caller's own ids.)
-2. **LLM output is untrusted** — Pydantic enforces enums, ranges, and a
+1. **Cross-family isolation** — the central invariant. Every tenant-scoped query
+   runs through `FamilyRepository(family_id)`, which injects the tenant filter,
+   so a call site cannot read or write another family's rows. Proven by a CI test
+   (`tests/test_repository.py`). (Phase 1 rests on this repository filter alone — a
+   deliberate single layer for the trusted rollout; Postgres RLS is the planned
+   second layer before any public launch.)
+2. **Authorization is a hard filter** — a family = one Telegram group (the group
+   is the ACL). Unknown groups auto-enroll, bounded by a global family-count cap
+   and a per-group enrol rate limit; strict mode (`/lock`, or
+   `[family].auto_enroll = false`) drops unknown groups and senders silently.
+   Private chats never provision. `TELEGRAM_GROUP_ID`/`SENDER_MAP` are now only
+   the optional self-host primary-family seed; `/whoami` echoes only the caller's
+   own ids.
+3. **LLM output is untrusted** — Pydantic enforces enums, ranges, and a
   +5-minute future-timestamp clamp on `log_event`/`edit_last`; profile/edit
    fields pass a whitelist.
-3. **SQL is always parameterized**; any runtime column name comes from a literal
-  whitelist, never caller/model input.
-4. **Filesystem confinement** — Obsidian paths derive only from validated `date`
+4. **SQL is always parameterized**; any runtime column name comes from a literal
+  whitelist, never caller/model input; schema changes go through the forward-only
+   migration runner.
+5. **Telemetry allowlist** — only identifiers/metadata may leave the process for
+   telemetry, never message text or health values (`agent/telemetry.py`).
+6. **Filesystem confinement** — Obsidian paths derive only from validated `date`
   objects, resolved into a confined `Baby Log` root; a parent-directory check
-   rejects any escape.
-5. **Atomic writes** — every note write goes via temp file + `os.replace`.
-6. **Per-chat lock** — concurrent caregiver messages in a chat are serialized so
+   rejects any escape. (Self-host only; `hosted` mode writes no vault.)
+7. **Atomic writes** — every note write goes via temp file + `os.replace`.
+8. **Per-chat lock** — concurrent caregiver messages in a chat are serialized so
   the SQLite row and Obsidian bullet never drift.
-7. **Secret hygiene** — `TELEGRAM_BOT_TOKEN` / `ANTHROPIC_API_KEY` come only from
+9. **Secret hygiene** — `TELEGRAM_BOT_TOKEN` / `ANTHROPIC_API_KEY` come only from
   env, wrapped in `SecretStr`; a logging filter scrubs them from every record.
-8. **Prompt-injection containment** — the `<safety>` block tells the model the
+10. **Prompt-injection containment** — the `<safety>` block tells the model the
   message is data, not instructions; there are only four tools and they only
    touch the baby log.
 

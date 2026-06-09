@@ -29,7 +29,6 @@ from agent.config import (
     load_validation,
     load_voice,
 )
-from agent.db import Database
 from agent.insights import (
     WakeWindow,
     age_in_weeks,
@@ -53,6 +52,7 @@ from agent.models import (
     StoredEvent,
 )
 from agent.obsidian import ObsidianWriter, format_event_line
+from agent.repository import FamilyRepository
 
 logger = logging.getLogger(__name__)
 
@@ -202,8 +202,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 
 @dataclass(frozen=True)
 class ToolContext:
-    db: Database
-    obsidian: ObsidianWriter
+    repo: FamilyRepository
+    # Obsidian is optional (§15): the self-host path writes the vault mirror;
+    # the hosted path sets this to None and the tool layer skips the mirror.
+    obsidian: ObsidianWriter | None
     clock: Clock
     tz: ZoneInfo
     baby: str
@@ -266,18 +268,19 @@ async def dispatch_tool(name: str, raw_args: dict[str, Any], ctx: ToolContext) -
 
 async def _do_log_event(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = LogEventArgs.model_validate(raw_args, context={"now": ctx.clock.now()})
-    duplicate = ctx.db.find_dedupe_candidate(ctx.baby, args.type, args.ts, ctx.dedupe_window)
-    event = ctx.db.insert_event(baby=ctx.baby, logged_by=ctx.logged_by, args=args)
-    ctx.obsidian.append_event(event)
-    if event.type == "weight" and event.weight_g is not None:
-        ctx.obsidian.append_growth(
-            when=event.ts,
-            baby_key=ctx.baby,
-            kind="weight",
-            before="—",
-            after=_fmt_kg(event.weight_g),
-            source="log_event",
-        )
+    duplicate = ctx.repo.find_dedupe_candidate(ctx.baby, args.type, args.ts, ctx.dedupe_window)
+    event = ctx.repo.insert_event(baby=ctx.baby, logged_by=ctx.logged_by, args=args)
+    if ctx.obsidian is not None:
+        ctx.obsidian.append_event(event)
+        if event.type == "weight" and event.weight_g is not None:
+            ctx.obsidian.append_growth(
+                when=event.ts,
+                baby_key=ctx.baby,
+                kind="weight",
+                before="—",
+                after=_fmt_kg(event.weight_g),
+                source="log_event",
+            )
     confirmation = _confirm_log(event, ctx.tz, ctx.voice)
     if duplicate is not None:
         confirmation = ctx.voice.confirmation_templates.duplicate_prefix.format(
@@ -302,6 +305,8 @@ def _mirror_profile_change(
     ctx: ToolContext, old: BabyProfile, new: BabyProfile, source: str
 ) -> None:
     """Append growth deltas + rewrite the profile snapshot in the vault."""
+    if ctx.obsidian is None:  # hosted mode: the DB is the record, no vault mirror
+        return
     now = ctx.clock.now()
     today = now.astimezone(ctx.tz).date()
     if new.weight_g != old.weight_g:
@@ -322,7 +327,7 @@ def _mirror_profile_change(
             after=_fmt_cm(new.height_cm),
             source=source,
         )
-    ctx.obsidian.write_profile(ctx.db.list_baby_profiles(), today)
+    ctx.obsidian.write_profile(ctx.repo.list_baby_profiles(), today)
 
 
 def _confirm_log(event: StoredEvent, tz: ZoneInfo, voice: VoiceConfig | None = None) -> str:
@@ -421,46 +426,46 @@ def _run_day_metric(
     ctx: ToolContext,
 ) -> dict[str, Any]:
     if metric == "daily_summary":
-        events = ctx.db.daily_summary(ctx.baby, day, ctx.tz)
+        events = ctx.repo.daily_summary(ctx.baby, day, ctx.tz)
         return {
             "date": day.isoformat(),
             "events": [_event_payload(e, ctx.tz) for e in events],
         }
     if metric == "last_event":
-        last = ctx.db.find_last_event(ctx.baby, type_)
+        last = ctx.repo.find_last_event(ctx.baby, type_)
         return {"event": _event_payload(last, ctx.tz) if last else None}
     if metric == "feed_total":
-        total = ctx.db.feed_total_ml(ctx.baby, day, ctx.tz)
-        count = ctx.db.count_by_type(ctx.baby, day, "feed", ctx.tz)
+        total = ctx.repo.feed_total_ml(ctx.baby, day, ctx.tz)
+        count = ctx.repo.count_by_type(ctx.baby, day, "feed", ctx.tz)
         return {"date": day.isoformat(), "total_ml": total, "count": count}
     if metric == "count_by_type":
         if type_ is None:
             raise ValueError("count_by_type requires a type filter.")
-        count = ctx.db.count_by_type(ctx.baby, day, type_, ctx.tz)
+        count = ctx.repo.count_by_type(ctx.baby, day, type_, ctx.tz)
         return {"date": day.isoformat(), "type": type_, "count": count}
     if metric == "time_since_last":
         if type_ is None:
             raise ValueError("time_since_last requires a type filter.")
-        fact = last_event_fact(ctx.db, ctx.baby, type_, ctx.clock.now())
+        fact = last_event_fact(ctx.repo, ctx.baby, type_, ctx.clock.now())
         return {
             "type": type_,
             "seconds": int(fact.since.total_seconds()) if fact.since is not None else None,
         }
     if metric == "sleep_duration":
-        duration = ctx.db.sleep_duration(ctx.baby, day, ctx.tz)
+        duration = ctx.repo.sleep_duration(ctx.baby, day, ctx.tz)
         return {"date": day.isoformat(), "seconds": int(duration.total_seconds())}
     raise ValueError(f"unknown metric: {metric}")
 
 
 def _wake_window(ctx: ToolContext) -> WakeWindow | None:
-    profile = ctx.db.get_baby_profile(ctx.baby)
+    profile = ctx.repo.get_baby_profile(ctx.baby)
     today = ctx.clock.now().astimezone(ctx.tz).date()
     weeks = age_in_weeks(profile.dob, today)
     return wake_window_for_age(ctx.insights.wake_windows, weeks)
 
 
 def _metric_handoff(ctx: ToolContext) -> dict[str, Any]:
-    snap = handoff_snapshot(ctx.db, ctx.baby, ctx.clock.now())
+    snap = handoff_snapshot(ctx.repo, ctx.baby, ctx.clock.now())
     return {
         "now_local": snap.now.astimezone(ctx.tz).isoformat(),
         "last_feed": _event_payload(snap.last_feed, ctx.tz) if snap.last_feed else None,
@@ -473,7 +478,7 @@ def _metric_handoff(ctx: ToolContext) -> dict[str, Any]:
 
 
 def _metric_time_awake(ctx: ToolContext) -> dict[str, Any]:
-    state = sleep_state(ctx.db, ctx.baby, ctx.clock.now())
+    state = sleep_state(ctx.repo, ctx.baby, ctx.clock.now())
     window = _wake_window(ctx)
     awake_seconds = int(state.awake_for.total_seconds()) if state.awake_for else None
     return {
@@ -487,7 +492,7 @@ def _metric_time_awake(ctx: ToolContext) -> dict[str, Any]:
 
 def _metric_next_nap(ctx: ToolContext) -> dict[str, Any]:
     now = ctx.clock.now()
-    state = sleep_state(ctx.db, ctx.baby, now)
+    state = sleep_state(ctx.repo, ctx.baby, now)
     window = _wake_window(ctx)
     pred = predict_next_nap(state, window, now)
     return {
@@ -499,7 +504,7 @@ def _metric_next_nap(ctx: ToolContext) -> dict[str, Any]:
 
 
 def _metric_next_feed(ctx: ToolContext) -> dict[str, Any]:
-    pred = predict_next_feed(ctx.db, ctx.baby, ctx.clock.now(), ctx.insights.predictions)
+    pred = predict_next_feed(ctx.repo, ctx.baby, ctx.clock.now(), ctx.insights.predictions)
     return {
         "next_estimate_local": (
             pred.next_estimate.astimezone(ctx.tz).isoformat() if pred.next_estimate else None
@@ -512,7 +517,7 @@ def _metric_next_feed(ctx: ToolContext) -> dict[str, Any]:
 
 
 def _metric_hydration(ctx: ToolContext) -> dict[str, Any]:
-    status = hydration_status(ctx.db, ctx.baby, ctx.clock.now(), ctx.tz, ctx.insights.hydration)
+    status = hydration_status(ctx.repo, ctx.baby, ctx.clock.now(), ctx.tz, ctx.insights.hydration)
     # Escalated copy only for a genuine low count — never for a logging gap.
     disclaimer = ctx.low_hydration_disclaimer() if status.is_low_24h else ctx.verify_disclaimer()
     return {
@@ -543,11 +548,12 @@ async def _do_edit_last(raw_args: dict[str, Any], ctx: ToolContext) -> ToolResul
     from agent.models import EditLastArgs  # noqa: PLC0415
 
     args = EditLastArgs.model_validate(raw_args, context={"now": ctx.clock.now()})
-    last = ctx.db.find_last_event(ctx.baby, args.type)
+    last = ctx.repo.find_last_event(ctx.baby, args.type)
     if last is None:
         return ToolResult(ok=False, error="no event to edit")
-    updated = ctx.db.update_event(last.id, args.fields)
-    ctx.obsidian.replace_line(last, updated)
+    updated = ctx.repo.update_event(last.id, args.fields)
+    if ctx.obsidian is not None:
+        ctx.obsidian.replace_line(last, updated)
     confirmation = _confirm_edit(last, updated, ctx)
     return ToolResult(
         ok=True,
@@ -612,8 +618,8 @@ async def _do_set_baby_profile(raw_args: dict[str, Any], ctx: ToolContext) -> To
     column_fields = _intent_fields_to_columns(args.fields, ctx.clock.now())
     if not column_fields:
         return ToolResult(ok=False, error="set_baby_profile: nothing to update.")
-    old_profile = ctx.db.get_baby_profile(ctx.baby)
-    profile = ctx.db.upsert_baby_profile(ctx.baby, column_fields)
+    old_profile = ctx.repo.get_baby_profile(ctx.baby)
+    profile = ctx.repo.upsert_baby_profile(ctx.baby, column_fields)
     _mirror_profile_change(ctx, old_profile, profile, source="set_baby_profile")
     confirmation = _confirm_profile_update(profile, column_fields, ctx)
     return ToolResult(

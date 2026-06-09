@@ -27,6 +27,7 @@ from telegram.ext import Application, ContextTypes
 from agent.config import NudgeConfig, NudgeRule
 from agent.lang import looks_hebrew
 from agent.pipeline import PipelineDeps
+from agent.repository import FamilyRepository
 
 logger = logging.getLogger(__name__)
 conv_logger = logging.getLogger("agent.conversation")
@@ -119,14 +120,16 @@ def _hours_since(now: datetime, when: datetime | None) -> float | None:
     return (now - when).total_seconds() / 3600.0
 
 
-def _build_rule_states(deps: PipelineDeps, chat_id: int, now: datetime) -> list[RuleState]:
+def _build_rule_states(
+    deps: PipelineDeps, repo: FamilyRepository, chat_id: int, now: datetime
+) -> list[RuleState]:
     baby = deps.settings.BABY_NAME
     states: list[RuleState] = []
     for rule in deps.insights.nudges.active_rules:
         if rule.metric == "hours_since_wet_diaper":
-            event = deps.db.find_last_wet_diaper(baby)
+            event = repo.find_last_wet_diaper(baby)
         else:  # hours_since_feed
-            event = deps.db.find_last_event(baby, "feed")
+            event = repo.find_last_event(baby, "feed")
         when = event.ts if event is not None else None
         since_hhmm = when.astimezone(deps.tz).strftime("%H:%M") if when else None
         states.append(
@@ -134,14 +137,14 @@ def _build_rule_states(deps: PipelineDeps, chat_id: int, now: datetime) -> list[
                 rule=rule,
                 hours_since=_hours_since(now, when),
                 since_hhmm=since_hhmm,
-                last_sent=deps.db.last_nudge_at(chat_id, rule.name),
+                last_sent=repo.last_nudge_at(chat_id, rule.name),
             )
         )
     return states
 
 
-def _peek_language(deps: PipelineDeps, chat_id: int) -> str:
-    raw = deps.db.load_working_memory(chat_id, n_turns=1)
+def _peek_language(repo: FamilyRepository, chat_id: int) -> str:
+    raw = repo.load_working_memory(chat_id, n_turns=1)
     if not raw:
         return "en"
     return "he" if looks_hebrew(raw[-1][1]) else "en"
@@ -154,6 +157,7 @@ async def run_nudge_job(deps: PipelineDeps, *, send: SendFn) -> None:
         cfg = deps.insights.nudges
         if chat_id is None or not cfg.enabled or not cfg.active_rules:
             return
+        repo = deps.family_repo(chat_id)
         now = deps.clock.now()
         now_local = now.astimezone(deps.tz)
         day_start = datetime(now_local.year, now_local.month, now_local.day, tzinfo=deps.tz)
@@ -161,10 +165,10 @@ async def run_nudge_job(deps: PipelineDeps, *, send: SendFn) -> None:
             cfg=cfg,
             now=now,
             now_local=now_local,
-            count_today=deps.db.count_nudges_since(chat_id, day_start),
-            last_any_sent=deps.db.last_nudge_at(chat_id),
-            rule_states=_build_rule_states(deps, chat_id, now),
-            language=_peek_language(deps, chat_id),
+            count_today=repo.count_nudges_since(chat_id, day_start),
+            last_any_sent=repo.last_nudge_at(chat_id),
+            rule_states=_build_rule_states(deps, repo, chat_id, now),
+            language=_peek_language(repo, chat_id),
         )
         if outcome is None:
             return
@@ -176,7 +180,7 @@ async def run_nudge_job(deps: PipelineDeps, *, send: SendFn) -> None:
         except TelegramError:
             logger.exception("nudge %s telegram send failed", outcome.rule_name)
             return
-        deps.db.record_nudge(chat_id, outcome.rule_name, now)
+        repo.record_nudge(chat_id, outcome.rule_name, now)
         logger.info("nudge %s sent", outcome.rule_name)
     except Exception:
         # A broken nudge evaluator must never crash the polling loop.
