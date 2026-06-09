@@ -17,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from agent.clock import Clock
+from agent.migrations import MigrationContext, run_migrations
 from agent.models import (
     CAREGIVER_ROLES,
     EDITABLE_FIELDS,
@@ -48,111 +49,6 @@ DB_COLUMNS: tuple[str, ...] = (
 # Defense in depth: every column that ``update_event`` may touch is listed
 # here, distinct from the LLM-facing EDITABLE_FIELDS. ``ts`` is shared.
 DB_EDITABLE_COLUMNS: frozenset[str] = frozenset(EDITABLE_FIELDS)
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS events (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    baby        TEXT NOT NULL,
-    ts          TEXT NOT NULL,
-    logged_by   TEXT NOT NULL,
-    type        TEXT NOT NULL,
-    amount_ml   REAL,
-    food        TEXT,
-    diaper      TEXT,
-    weight_g    REAL,
-    note        TEXT,
-    created_at  TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_events_baby_ts      ON events(baby, ts);
-CREATE INDEX IF NOT EXISTS idx_events_baby_type_ts ON events(baby, type, ts);
-
-CREATE TABLE IF NOT EXISTS working_memory (
-    chat_id INTEGER NOT NULL,
-    role    TEXT NOT NULL,
-    content TEXT NOT NULL,
-    ts      TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_memory_chat_ts ON working_memory(chat_id, ts);
-
-CREATE TABLE IF NOT EXISTS baby_profiles (
-    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
-    baby_key                TEXT NOT NULL UNIQUE,
-    consented_name          TEXT,
-    name_consented_at       TEXT,
-    name_offer_declined_at  TEXT,
-    gender                  TEXT,
-    dob                     TEXT,
-    weight_g                REAL,
-    height_cm               REAL,
-    optional_fields_offered_at TEXT,
-    setup_complete_at       TEXT,
-    created_at              TEXT NOT NULL,
-    updated_at              TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS onboarding_state (
-    chat_id           INTEGER NOT NULL,
-    baby_key          TEXT    NOT NULL,
-    step              TEXT    NOT NULL,
-    pending_name      TEXT,
-    pending_gender    TEXT,
-    pending_dob       TEXT,
-    pending_weight_g  REAL,
-    pending_height_cm REAL,
-    pending_baby_key  TEXT,
-    updated_at        TEXT    NOT NULL,
-    PRIMARY KEY (chat_id, baby_key)
-);
-
-CREATE TABLE IF NOT EXISTS proactive_state (
-    chat_id   INTEGER NOT NULL,
-    slot      TEXT    NOT NULL,
-    sent_at   TEXT    NOT NULL,
-    PRIMARY KEY (chat_id, slot)
-);
-
-CREATE TABLE IF NOT EXISTS nudge_log (
-    chat_id INTEGER NOT NULL,
-    rule    TEXT    NOT NULL,
-    sent_at TEXT    NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_nudge_chat_ts ON nudge_log(chat_id, sent_at);
-
-CREATE TABLE IF NOT EXISTS family (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    name              TEXT,
-    telegram_group_id INTEGER NOT NULL UNIQUE,
-    enrollment_open   INTEGER NOT NULL DEFAULT 1,
-    created_at        TEXT    NOT NULL,
-    updated_at        TEXT    NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS caregivers (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    family_id        INTEGER NOT NULL REFERENCES family(id),
-    telegram_user_id INTEGER NOT NULL,
-    display_name     TEXT    NOT NULL,
-    role             TEXT,
-    enrolled_at      TEXT    NOT NULL,
-    status           TEXT    NOT NULL DEFAULT 'active',
-    UNIQUE (family_id, telegram_user_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_caregivers_lookup
-    ON caregivers(family_id, telegram_user_id);
-
-CREATE TABLE IF NOT EXISTS enrollment_state (
-    chat_id      INTEGER NOT NULL,
-    user_id      INTEGER NOT NULL,
-    step         TEXT    NOT NULL,
-    pending_text TEXT,
-    updated_at   TEXT    NOT NULL,
-    PRIMARY KEY (chat_id, user_id)
-);
-"""
 
 # Whitelisted columns the LLM tool layer is allowed to set on a profile.
 # Boolean *event* fields (`consent_to_name`, `name_offer_declined`,
@@ -229,41 +125,45 @@ class Database:
     def close(self) -> None:
         self._conn.close()
 
-    def init_schema(self) -> None:
-        with self._conn:
-            self._conn.executescript(_SCHEMA)
-        self._migrate_add_column("baby_profiles", "setup_complete_at", "TEXT")
+    def init_schema(
+        self,
+        *,
+        default_group_id: int | None = None,
+        default_tz: str = "UTC",
+        family_name: str | None = None,
+    ) -> None:
+        """Apply all pending forward-only migrations (see :mod:`agent.migrations`).
 
-    def _migrate_add_column(self, table: str, column: str, decl: str) -> None:
-        """Idempotently add ``column`` to ``table`` if it isn't there yet.
-
-        SQLite has no ``ADD COLUMN IF NOT EXISTS``; we check ``PRAGMA
-        table_info`` first. Schema names are literals from this file,
-        never caller input.
+        The optional ``default_*`` arguments are the operator's single
+        configured group, threaded into the backfill migration so it can stamp
+        a legacy install's previously un-scoped rows with the right
+        ``family_id``. They are ignored once the backfill has already run.
         """
-        cur = self._conn.execute(f"PRAGMA table_info({table})")  # nosec B608
-        existing = {row["name"] for row in cur.fetchall()}
-        if column in existing:
-            return
-        with self._conn:
-            # table/column/decl are all module-private literals.
-            self._conn.execute(
-                f"ALTER TABLE {table} ADD COLUMN {column} {decl}"  # nosec B608
-            )
+        context = MigrationContext(
+            now_iso=self._clock.now().isoformat(),
+            default_group_id=default_group_id,
+            default_tz=default_tz,
+            family_name=family_name,
+        )
+        run_migrations(self._conn, context)
 
     # --- events -----------------------------------------------------------
 
-    def insert_event(self, *, baby: str, logged_by: str, args: LogEventArgs) -> StoredEvent:
+    def insert_event(
+        self, family_id: int, *, baby: str, logged_by: str, args: LogEventArgs
+    ) -> StoredEvent:
         created_at = self._clock.now().isoformat()
         ts = args.ts.isoformat()
         with self._conn:
             cur = self._conn.execute(
                 """
                 INSERT INTO events
-                  (baby, ts, logged_by, type, amount_ml, food, diaper, weight_g, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  (family_id, baby, ts, logged_by, type,
+                   amount_ml, food, diaper, weight_g, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    family_id,
                     baby,
                     ts,
                     logged_by,
@@ -279,9 +179,9 @@ class Database:
             event_id = cur.lastrowid
         if event_id is None:
             raise RuntimeError("INSERT did not return a row id")
-        return self._fetch_event(event_id)
+        return self._fetch_event(family_id, event_id)
 
-    def update_event(self, event_id: int, fields: dict[str, Any]) -> StoredEvent:
+    def update_event(self, family_id: int, event_id: int, fields: dict[str, Any]) -> StoredEvent:
         if not fields:
             raise ValueError("update_event requires at least one field.")
         unknown = set(fields) - DB_EDITABLE_COLUMNS
@@ -300,87 +200,107 @@ class Database:
         if not set_clauses:
             raise ValueError("no editable fields to update.")
         # set_clauses come from DB_COLUMNS (a literal tuple); columns can never
-        # be supplied by the caller — see DB_EDITABLE_COLUMNS check above.
-        sql = "UPDATE events SET " + ", ".join(set_clauses) + " WHERE id = ?"  # noqa: S608  # nosec B608
-        values.append(event_id)
+        # be supplied by the caller — see DB_EDITABLE_COLUMNS check above. The
+        # family_id term is the tenant guard: an event belonging to another
+        # family is never updated, even if its id is supplied.
+        sql = (
+            "UPDATE events SET "  # noqa: S608  # nosec B608
+            + ", ".join(set_clauses)
+            + " WHERE id = ? AND family_id = ?"
+        )
+        values.extend([event_id, family_id])
         with self._conn:
             cur = self._conn.execute(sql, values)
         if cur.rowcount == 0:
             raise ValueError(f"no event with id {event_id}.")
-        return self._fetch_event(event_id)
+        return self._fetch_event(family_id, event_id)
 
-    def find_last_event(self, baby: str, type_: EventType | None) -> StoredEvent | None:
+    def find_last_event(
+        self, family_id: int, baby: str, type_: EventType | None
+    ) -> StoredEvent | None:
         if type_ is None:
             row = self._conn.execute(
-                "SELECT * FROM events WHERE baby = ? ORDER BY ts DESC, id DESC LIMIT 1",
-                (baby,),
+                "SELECT * FROM events WHERE family_id = ? AND baby = ? "
+                "ORDER BY ts DESC, id DESC LIMIT 1",
+                (family_id, baby),
             ).fetchone()
         else:
             row = self._conn.execute(
-                "SELECT * FROM events WHERE baby = ? AND type = ? "
+                "SELECT * FROM events WHERE family_id = ? AND baby = ? AND type = ? "
                 "ORDER BY ts DESC, id DESC LIMIT 1",
-                (baby, type_),
+                (family_id, baby, type_),
             ).fetchone()
         return _row_to_event(row) if row else None
 
     def find_dedupe_candidate(
-        self, baby: str, type_: EventType, ts: datetime, window: timedelta
+        self, family_id: int, baby: str, type_: EventType, ts: datetime, window: timedelta
     ) -> StoredEvent | None:
         start = (ts - window).isoformat()
         end = (ts + window).isoformat()
         row = self._conn.execute(
-            "SELECT * FROM events WHERE baby = ? AND type = ? AND ts BETWEEN ? AND ? "
-            "ORDER BY ts DESC LIMIT 1",
-            (baby, type_, start, end),
+            "SELECT * FROM events WHERE family_id = ? AND baby = ? AND type = ? "
+            "AND ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1",
+            (family_id, baby, type_, start, end),
         ).fetchone()
         return _row_to_event(row) if row else None
 
     # --- queries ----------------------------------------------------------
 
-    def daily_summary(self, baby: str, day: date, tz: ZoneInfo) -> list[StoredEvent]:
+    def daily_summary(
+        self, family_id: int, baby: str, day: date, tz: ZoneInfo
+    ) -> list[StoredEvent]:
         start, end = _day_bounds(day, tz)
         rows = self._conn.execute(
-            "SELECT * FROM events WHERE baby = ? AND ts >= ? AND ts < ? ORDER BY ts",
-            (baby, start.isoformat(), end.isoformat()),
+            "SELECT * FROM events WHERE family_id = ? AND baby = ? AND ts >= ? AND ts < ? "
+            "ORDER BY ts",
+            (family_id, baby, start.isoformat(), end.isoformat()),
         ).fetchall()
         return [_row_to_event(r) for r in rows]
 
-    def events_in_range(self, baby: str, start: datetime, end: datetime) -> list[StoredEvent]:
+    def events_in_range(
+        self, family_id: int, baby: str, start: datetime, end: datetime
+    ) -> list[StoredEvent]:
         """All events in ``[start, end)`` ordered by ts ascending.
 
         Used by the checkup summary to pair sleep blocks across day boundaries
         (an overnight sleep_start/sleep_end straddling midnight).
         """
         rows = self._conn.execute(
-            "SELECT * FROM events WHERE baby = ? AND ts >= ? AND ts < ? ORDER BY ts, id",
-            (baby, start.isoformat(), end.isoformat()),
+            "SELECT * FROM events WHERE family_id = ? AND baby = ? AND ts >= ? AND ts < ? "
+            "ORDER BY ts, id",
+            (family_id, baby, start.isoformat(), end.isoformat()),
         ).fetchall()
         return [_row_to_event(r) for r in rows]
 
-    def feed_total_ml(self, baby: str, day: date, tz: ZoneInfo) -> float:
+    def feed_total_ml(self, family_id: int, baby: str, day: date, tz: ZoneInfo) -> float:
         start, end = _day_bounds(day, tz)
         row = self._conn.execute(
             "SELECT COALESCE(SUM(amount_ml), 0) AS total FROM events "
-            "WHERE baby = ? AND type = 'feed' AND ts >= ? AND ts < ?",
-            (baby, start.isoformat(), end.isoformat()),
+            "WHERE family_id = ? AND baby = ? AND type = 'feed' AND ts >= ? AND ts < ?",
+            (family_id, baby, start.isoformat(), end.isoformat()),
         ).fetchone()
         return float(row["total"]) if row else 0.0
 
-    def count_by_type(self, baby: str, day: date, type_: EventType, tz: ZoneInfo) -> int:
+    def count_by_type(
+        self, family_id: int, baby: str, day: date, type_: EventType, tz: ZoneInfo
+    ) -> int:
         start, end = _day_bounds(day, tz)
         row = self._conn.execute(
-            "SELECT COUNT(*) AS c FROM events WHERE baby = ? AND type = ? AND ts >= ? AND ts < ?",
-            (baby, type_, start.isoformat(), end.isoformat()),
+            "SELECT COUNT(*) AS c FROM events "
+            "WHERE family_id = ? AND baby = ? AND type = ? AND ts >= ? AND ts < ?",
+            (family_id, baby, type_, start.isoformat(), end.isoformat()),
         ).fetchone()
         return int(row["c"]) if row else 0
 
-    def time_since_last(self, baby: str, type_: EventType) -> timedelta | None:
-        last = self.find_last_event(baby, type_)
+    def time_since_last(self, family_id: int, baby: str, type_: EventType) -> timedelta | None:
+        last = self.find_last_event(family_id, baby, type_)
         if last is None:
             return None
         return self._clock.now() - last.ts
 
-    def recent_events(self, baby: str, type_: EventType, limit: int) -> list[StoredEvent]:
+    def recent_events(
+        self, family_id: int, baby: str, type_: EventType, limit: int
+    ) -> list[StoredEvent]:
         """The ``limit`` most recent events of ``type_``, newest first.
 
         Used by the insights engine to average recent intervals (e.g. typical
@@ -391,12 +311,13 @@ class Database:
         if capped == 0:
             return []
         rows = self._conn.execute(
-            "SELECT * FROM events WHERE baby = ? AND type = ? ORDER BY ts DESC, id DESC LIMIT ?",
-            (baby, type_, capped),
+            "SELECT * FROM events WHERE family_id = ? AND baby = ? AND type = ? "
+            "ORDER BY ts DESC, id DESC LIMIT ?",
+            (family_id, baby, type_, capped),
         ).fetchall()
         return [_row_to_event(r) for r in rows]
 
-    def count_wet_diapers(self, baby: str, start: datetime, end: datetime) -> int:
+    def count_wet_diapers(self, family_id: int, baby: str, start: datetime, end: datetime) -> int:
         """Count diapers indicating urine (``wet`` or ``both``) in ``[start, end)``.
 
         Wet-diaper count is the hydration proxy surfaced by the insights
@@ -404,13 +325,13 @@ class Database:
         """
         row = self._conn.execute(
             "SELECT COUNT(*) AS c FROM events "
-            "WHERE baby = ? AND type = 'diaper' AND diaper IN ('wet', 'both') "
+            "WHERE family_id = ? AND baby = ? AND type = 'diaper' AND diaper IN ('wet', 'both') "
             "AND ts >= ? AND ts < ?",
-            (baby, start.isoformat(), end.isoformat()),
+            (family_id, baby, start.isoformat(), end.isoformat()),
         ).fetchone()
         return int(row["c"]) if row else 0
 
-    def count_diapers(self, baby: str, start: datetime, end: datetime) -> int:
+    def count_diapers(self, family_id: int, baby: str, start: datetime, end: datetime) -> int:
         """Count all diaper events (any kind) in ``[start, end)``.
 
         Used by the insights engine to tell "no diapers logged" apart from
@@ -419,13 +340,13 @@ class Database:
         """
         row = self._conn.execute(
             "SELECT COUNT(*) AS c FROM events "
-            "WHERE baby = ? AND type = 'diaper' AND ts >= ? AND ts < ?",
-            (baby, start.isoformat(), end.isoformat()),
+            "WHERE family_id = ? AND baby = ? AND type = 'diaper' AND ts >= ? AND ts < ?",
+            (family_id, baby, start.isoformat(), end.isoformat()),
         ).fetchone()
         return int(row["c"]) if row else 0
 
-    def sleep_duration(self, baby: str, day: date, tz: ZoneInfo) -> timedelta:
-        events = self.daily_summary(baby, day, tz)
+    def sleep_duration(self, family_id: int, baby: str, day: date, tz: ZoneInfo) -> timedelta:
+        events = self.daily_summary(family_id, baby, day, tz)
         total = timedelta()
         current_start: datetime | None = None
         for event in events:
@@ -438,29 +359,33 @@ class Database:
 
     # --- working memory --------------------------------------------------
 
-    def load_working_memory(self, chat_id: int, n_turns: int) -> list[tuple[str, str]]:
+    def load_working_memory(
+        self, family_id: int, chat_id: int, n_turns: int
+    ) -> list[tuple[str, str]]:
         # Each turn = 1 user message + up to 1 assistant message → fetch 2*n rows.
         rows = self._conn.execute(
-            "SELECT role, content FROM working_memory WHERE chat_id = ? "
+            "SELECT role, content FROM working_memory WHERE family_id = ? AND chat_id = ? "
             "ORDER BY ts DESC, rowid DESC LIMIT ?",
-            (chat_id, n_turns * 2),
+            (family_id, chat_id, n_turns * 2),
         ).fetchall()
         return [(r["role"], r["content"]) for r in reversed(rows)]
 
-    def append_working_memory(self, chat_id: int, role: str, content: str) -> None:
+    def append_working_memory(self, family_id: int, chat_id: int, role: str, content: str) -> None:
         if role not in ("user", "assistant"):
             raise ValueError(f"unsupported memory role: {role!r}")
         ts = self._clock.now().isoformat()
         with self._conn:
             self._conn.execute(
-                "INSERT INTO working_memory (chat_id, role, content, ts) VALUES (?, ?, ?, ?)",
-                (chat_id, role, content, ts),
+                "INSERT INTO working_memory (family_id, chat_id, role, content, ts) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (family_id, chat_id, role, content, ts),
             )
 
-    def trim_working_memory(self, chat_id: int, max_chars: int) -> None:
+    def trim_working_memory(self, family_id: int, chat_id: int, max_chars: int) -> None:
         rows = self._conn.execute(
-            "SELECT rowid, content FROM working_memory WHERE chat_id = ? ORDER BY ts ASC",
-            (chat_id,),
+            "SELECT rowid, content FROM working_memory WHERE family_id = ? AND chat_id = ? "
+            "ORDER BY ts ASC",
+            (family_id, chat_id),
         ).fetchall()
         total = sum(len(r["content"]) for r in rows)
         to_drop: list[int] = []
@@ -479,29 +404,35 @@ class Database:
                     to_drop,
                 )
 
-    def clear_pending_chat(self, chat_id: int) -> None:
+    def clear_pending_chat(self, family_id: int, chat_id: int) -> None:
         """Test helper — not used at runtime."""
         with self._conn:
-            self._conn.execute("DELETE FROM working_memory WHERE chat_id = ?", (chat_id,))
+            self._conn.execute(
+                "DELETE FROM working_memory WHERE family_id = ? AND chat_id = ?",
+                (family_id, chat_id),
+            )
 
     # --- baby profile ----------------------------------------------------
 
-    def get_baby_profile(self, baby_key: str) -> BabyProfile:
-        """Return the profile row for ``baby_key``, creating it lazily if absent.
+    def get_baby_profile(self, family_id: int, baby_key: str) -> BabyProfile:
+        """Return the profile row for ``(family_id, baby_key)``, creating it lazily.
 
         ``baby_key`` is the stable identifier used in the ``events.baby``
-        column (typically ``Settings.BABY_NAME``). Display name is stored
-        separately in ``consented_name`` and only after explicit consent.
+        column (typically ``Settings.BABY_NAME``); it is unique *within a
+        family*, not globally. Display name is stored separately in
+        ``consented_name`` and only after explicit consent.
         """
         row = self._conn.execute(
-            "SELECT * FROM baby_profiles WHERE baby_key = ?", (baby_key,)
+            "SELECT * FROM baby_profiles WHERE family_id = ? AND baby_key = ?",
+            (family_id, baby_key),
         ).fetchone()
         if row is None:
             now_iso = self._clock.now().isoformat()
             with self._conn:
                 cur = self._conn.execute(
-                    "INSERT INTO baby_profiles (baby_key, created_at, updated_at) VALUES (?, ?, ?)",
-                    (baby_key, now_iso, now_iso),
+                    "INSERT INTO baby_profiles (family_id, baby_key, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (family_id, baby_key, now_iso, now_iso),
                 )
             profile_id = cur.lastrowid
             row = self._conn.execute(
@@ -510,7 +441,9 @@ class Database:
         assert row is not None
         return _row_to_profile(row)
 
-    def upsert_baby_profile(self, baby_key: str, fields: dict[str, Any]) -> BabyProfile:
+    def upsert_baby_profile(
+        self, family_id: int, baby_key: str, fields: dict[str, Any]
+    ) -> BabyProfile:
         """Apply a whitelisted column→value diff to the profile.
 
         The column whitelist (``PROFILE_EDITABLE_COLUMNS``) is the only set the
@@ -524,7 +457,7 @@ class Database:
         if unknown:
             raise ValueError(f"refusing to update unknown profile columns: {sorted(unknown)}")
         # Ensure the row exists.
-        self.get_baby_profile(baby_key)
+        self.get_baby_profile(family_id, baby_key)
         set_clauses: list[str] = []
         values: list[Any] = []
         for col in (
@@ -550,24 +483,28 @@ class Database:
         sql = (
             "UPDATE baby_profiles SET "  # noqa: S608  # nosec B608
             + ", ".join(set_clauses)
-            + " WHERE baby_key = ?"
+            + " WHERE family_id = ? AND baby_key = ?"
         )
-        values.append(baby_key)
+        values.extend([family_id, baby_key])
         with self._conn:
             self._conn.execute(sql, values)
-        return self.get_baby_profile(baby_key)
+        return self.get_baby_profile(family_id, baby_key)
 
-    def list_baby_profiles(self) -> list[BabyProfile]:
-        """All profile rows, ordered by id. Used to detect twin setups."""
-        rows = self._conn.execute("SELECT * FROM baby_profiles ORDER BY id ASC").fetchall()
+    def list_baby_profiles(self, family_id: int) -> list[BabyProfile]:
+        """All profile rows for the family, ordered by id. Used to detect twins."""
+        rows = self._conn.execute(
+            "SELECT * FROM baby_profiles WHERE family_id = ? ORDER BY id ASC", (family_id,)
+        ).fetchall()
         return [_row_to_profile(r) for r in rows]
 
     # --- onboarding state -------------------------------------------------
 
-    def get_onboarding_state(self, chat_id: int, baby_key: str) -> dict[str, Any] | None:
+    def get_onboarding_state(
+        self, family_id: int, chat_id: int, baby_key: str
+    ) -> dict[str, Any] | None:
         row = self._conn.execute(
-            "SELECT * FROM onboarding_state WHERE chat_id = ? AND baby_key = ?",
-            (chat_id, baby_key),
+            "SELECT * FROM onboarding_state WHERE family_id = ? AND chat_id = ? AND baby_key = ?",
+            (family_id, chat_id, baby_key),
         ).fetchone()
         if row is None:
             return None
@@ -575,13 +512,14 @@ class Database:
 
     def upsert_onboarding_state(
         self,
+        family_id: int,
         chat_id: int,
         baby_key: str,
         *,
         step: str,
         pending: dict[str, Any] | None = None,
     ) -> None:
-        """Insert or update the per-chat onboarding row.
+        """Insert or update the per-(family, chat) onboarding row.
 
         ``step`` must be one of :data:`ONBOARDING_STEPS`. ``pending`` may
         carry a subset of :data:`ONBOARDING_PENDING_COLUMNS`. Both are
@@ -595,16 +533,16 @@ class Database:
         if unknown:
             raise ValueError(f"refusing to set unknown pending cols: {sorted(unknown)}")
         now_iso = self._clock.now().isoformat()
-        existing = self.get_onboarding_state(chat_id, baby_key)
+        existing = self.get_onboarding_state(family_id, chat_id, baby_key)
         with self._conn:
             if existing is None:
-                cols = ["chat_id", "baby_key", "step", *pending.keys(), "updated_at"]
+                cols = ["family_id", "chat_id", "baby_key", "step", *pending.keys(), "updated_at"]
                 placeholders = ",".join("?" for _ in cols)
                 # cols come from whitelist literals; values are bound.
                 self._conn.execute(
                     f"INSERT INTO onboarding_state ({','.join(cols)}) "  # noqa: S608  # nosec B608
                     f"VALUES ({placeholders})",
-                    [chat_id, baby_key, step, *pending.values(), now_iso],
+                    [family_id, chat_id, baby_key, step, *pending.values(), now_iso],
                 )
             else:
                 set_clauses = ["step = ?"]
@@ -614,19 +552,19 @@ class Database:
                     values.append(value)
                 set_clauses.append("updated_at = ?")
                 values.append(now_iso)
-                values.extend([chat_id, baby_key])
+                values.extend([family_id, chat_id, baby_key])
                 self._conn.execute(
                     "UPDATE onboarding_state SET "  # noqa: S608  # nosec B608
                     + ", ".join(set_clauses)
-                    + " WHERE chat_id = ? AND baby_key = ?",
+                    + " WHERE family_id = ? AND chat_id = ? AND baby_key = ?",
                     values,
                 )
 
-    def clear_onboarding_state(self, chat_id: int, baby_key: str) -> None:
+    def clear_onboarding_state(self, family_id: int, chat_id: int, baby_key: str) -> None:
         with self._conn:
             self._conn.execute(
-                "DELETE FROM onboarding_state WHERE chat_id = ? AND baby_key = ?",
-                (chat_id, baby_key),
+                "DELETE FROM onboarding_state WHERE family_id = ? AND chat_id = ? AND baby_key = ?",
+                (family_id, chat_id, baby_key),
             )
 
     # --- family & caregivers ---------------------------------------------
@@ -651,6 +589,41 @@ class Database:
             row = self._conn.execute(
                 "SELECT * FROM family WHERE id = ?", (cur.lastrowid,)
             ).fetchone()
+        assert row is not None
+        return _row_to_family(row)
+
+    def find_family_by_group(self, group_id: int) -> Family | None:
+        """The family for ``group_id``, or ``None`` — a pure read (no creation).
+
+        Used to resolve a chat to its tenant without provisioning. Multi-family
+        provisioning is gated by ``authorize()`` (caps + rate limit), so the
+        read path must never create a family as a side effect.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM family WHERE telegram_group_id = ?", (group_id,)
+        ).fetchone()
+        return _row_to_family(row) if row is not None else None
+
+    def count_families(self) -> int:
+        """Total number of families (the global cap is checked against this)."""
+        row = self._conn.execute("SELECT COUNT(*) AS c FROM family").fetchone()
+        return int(row["c"]) if row else 0
+
+    def create_family(self, group_id: int, *, name: str | None = None) -> Family:
+        """Provision a new family for ``group_id`` (must not already exist).
+
+        The atomic provisioning entry point for auto-enroll. Raises if a family
+        already owns ``group_id`` so a double-enroll race surfaces rather than
+        silently creating a second tenant for the same chat.
+        """
+        now_iso = self._clock.now().isoformat()
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO family (name, telegram_group_id, enrollment_open, "
+                "created_at, updated_at) VALUES (?, ?, 1, ?, ?)",
+                (name, group_id, now_iso, now_iso),
+            )
+        row = self._conn.execute("SELECT * FROM family WHERE id = ?", (cur.lastrowid,)).fetchone()
         assert row is not None
         return _row_to_family(row)
 
@@ -797,10 +770,10 @@ class Database:
 
     # --- proactive state --------------------------------------------------
 
-    def get_proactive_sent_at(self, chat_id: int, slot: str) -> datetime | None:
+    def get_proactive_sent_at(self, family_id: int, chat_id: int, slot: str) -> datetime | None:
         row = self._conn.execute(
-            "SELECT sent_at FROM proactive_state WHERE chat_id = ? AND slot = ?",
-            (chat_id, slot),
+            "SELECT sent_at FROM proactive_state WHERE family_id = ? AND chat_id = ? AND slot = ?",
+            (family_id, chat_id, slot),
         ).fetchone()
         if row is None:
             return None
@@ -809,41 +782,46 @@ class Database:
         except ValueError:
             return None
 
-    def mark_proactive_sent(self, chat_id: int, slot: str, when: datetime) -> None:
+    def mark_proactive_sent(self, family_id: int, chat_id: int, slot: str, when: datetime) -> None:
         with self._conn:
             self._conn.execute(
-                "INSERT INTO proactive_state (chat_id, slot, sent_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(chat_id, slot) DO UPDATE SET sent_at = excluded.sent_at",
-                (chat_id, slot, when.isoformat()),
+                "INSERT INTO proactive_state (family_id, chat_id, slot, sent_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(family_id, chat_id, slot) DO UPDATE SET sent_at = excluded.sent_at",
+                (family_id, chat_id, slot, when.isoformat()),
             )
 
     # --- nudge log --------------------------------------------------------
 
-    def record_nudge(self, chat_id: int, rule: str, when: datetime) -> None:
+    def record_nudge(self, family_id: int, chat_id: int, rule: str, when: datetime) -> None:
         with self._conn:
             self._conn.execute(
-                "INSERT INTO nudge_log (chat_id, rule, sent_at) VALUES (?, ?, ?)",
-                (chat_id, rule, when.isoformat()),
+                "INSERT INTO nudge_log (family_id, chat_id, rule, sent_at) VALUES (?, ?, ?, ?)",
+                (family_id, chat_id, rule, when.isoformat()),
             )
 
-    def count_nudges_since(self, chat_id: int, since: datetime) -> int:
+    def count_nudges_since(self, family_id: int, chat_id: int, since: datetime) -> int:
         row = self._conn.execute(
-            "SELECT COUNT(*) AS c FROM nudge_log WHERE chat_id = ? AND sent_at >= ?",
-            (chat_id, since.isoformat()),
+            "SELECT COUNT(*) AS c FROM nudge_log "
+            "WHERE family_id = ? AND chat_id = ? AND sent_at >= ?",
+            (family_id, chat_id, since.isoformat()),
         ).fetchone()
         return int(row["c"]) if row else 0
 
-    def last_nudge_at(self, chat_id: int, rule: str | None = None) -> datetime | None:
+    def last_nudge_at(
+        self, family_id: int, chat_id: int, rule: str | None = None
+    ) -> datetime | None:
         """Most recent nudge time for the chat, optionally filtered to one rule."""
         if rule is None:
             row = self._conn.execute(
-                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE chat_id = ?",
-                (chat_id,),
+                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE family_id = ? AND chat_id = ?",
+                (family_id, chat_id),
             ).fetchone()
         else:
             row = self._conn.execute(
-                "SELECT MAX(sent_at) AS ts FROM nudge_log WHERE chat_id = ? AND rule = ?",
-                (chat_id, rule),
+                "SELECT MAX(sent_at) AS ts FROM nudge_log "
+                "WHERE family_id = ? AND chat_id = ? AND rule = ?",
+                (family_id, chat_id, rule),
             ).fetchone()
         if row is None or not row["ts"]:
             return None
@@ -852,17 +830,17 @@ class Database:
         except ValueError:
             return None
 
-    def find_last_wet_diaper(self, baby: str) -> StoredEvent | None:
+    def find_last_wet_diaper(self, family_id: int, baby: str) -> StoredEvent | None:
         """Most recent diaper indicating urine (``wet`` or ``both``)."""
         row = self._conn.execute(
-            "SELECT * FROM events WHERE baby = ? AND type = 'diaper' "
+            "SELECT * FROM events WHERE family_id = ? AND baby = ? AND type = 'diaper' "
             "AND diaper IN ('wet', 'both') ORDER BY ts DESC, id DESC LIMIT 1",
-            (baby,),
+            (family_id, baby),
         ).fetchone()
         return _row_to_event(row) if row else None
 
-    def get_last_chat_activity(self, chat_id: int) -> datetime | None:
-        """Most recent activity timestamp seen for ``chat_id``.
+    def get_last_chat_activity(self, family_id: int, chat_id: int) -> datetime | None:
+        """Most recent activity timestamp seen for ``(family_id, chat_id)``.
 
         Combines ``working_memory.ts`` (any caregiver message routed through
         the pipeline) and ``events.ts`` (logged events). The proactive
@@ -870,8 +848,8 @@ class Database:
         enough to fire a slot.
         """
         row = self._conn.execute(
-            "SELECT MAX(ts) AS ts FROM working_memory WHERE chat_id = ?",
-            (chat_id,),
+            "SELECT MAX(ts) AS ts FROM working_memory WHERE family_id = ? AND chat_id = ?",
+            (family_id, chat_id),
         ).fetchone()
         latest: datetime | None = None
         if row is not None and row["ts"]:
@@ -885,11 +863,19 @@ class Database:
 
     # --- internals --------------------------------------------------------
 
-    def _fetch_event(self, event_id: int) -> StoredEvent:
-        row = self._conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+    def _fetch_event(self, family_id: int, event_id: int) -> StoredEvent:
+        row = self._conn.execute(
+            "SELECT * FROM events WHERE id = ? AND family_id = ?", (event_id, family_id)
+        ).fetchone()
         if row is None:
             raise LookupError(f"event {event_id} not found")
         return _row_to_event(row)
+
+
+# The plan (§8.1/§15) names the SQLite implementation of the StorageBackend
+# protocol ``SqliteBackend``. It is exactly today's ``Database`` — kept under
+# both names so existing imports keep working while the seam reads as intended.
+SqliteBackend = Database
 
 
 def _row_to_profile(row: sqlite3.Row) -> BabyProfile:

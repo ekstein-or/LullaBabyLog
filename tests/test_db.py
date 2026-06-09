@@ -9,8 +9,10 @@ import pytest
 from agent.clock import FrozenClock
 from agent.db import Database
 from agent.models import LogEventArgs
+from agent.repository import FamilyRepository
 
 TZ = ZoneInfo("Asia/Jerusalem")
+GROUP_ID = -100_100_100
 
 
 def _feed_args(ts: datetime, ml: float = 130) -> LogEventArgs:
@@ -27,15 +29,22 @@ def _diaper_args(ts: datetime, kind: str = "wet") -> LogEventArgs:
     )
 
 
-def _make_db(tmp_path: Path, fixed: datetime) -> Database:
+def _make_backend(tmp_path: Path, fixed: datetime) -> Database:
     db = Database(tmp_path / "x.db", FrozenClock(fixed))
     db.init_schema()
     return db
 
 
+def _make_db(tmp_path: Path, fixed: datetime) -> FamilyRepository:
+    """A family-scoped repository over a fresh migrated DB (the common case)."""
+    db = _make_backend(tmp_path, fixed)
+    family = db.get_or_create_family(GROUP_ID)
+    return FamilyRepository(db, family.id)
+
+
 def test_init_schema_is_idempotent(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
-    db = _make_db(tmp_path, now)
+    db = _make_backend(tmp_path, now)
     db.init_schema()
     db.init_schema()
     assert db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
@@ -54,7 +63,9 @@ def test_insert_event_roundtrip(tmp_path: Path) -> None:
 
 def test_sql_injection_in_note_does_not_drop_table(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
-    db = _make_db(tmp_path, now)
+    backend = _make_backend(tmp_path, now)
+    family = backend.get_or_create_family(GROUP_ID)
+    db = FamilyRepository(backend, family.id)
     payload = "Robert'); DROP TABLE events;--"
     args = LogEventArgs.model_validate(
         {"type": "note", "ts": now.isoformat(), "note": payload},
@@ -63,7 +74,9 @@ def test_sql_injection_in_note_does_not_drop_table(tmp_path: Path) -> None:
     event = db.insert_event(baby="baby", logged_by="Mom", args=args)
     assert event.note == payload
     assert (
-        db._conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='events'").fetchone()[0]
+        backend._conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='events'").fetchone()[
+            0
+        ]
         == 1
     )
 
@@ -192,8 +205,10 @@ def test_sleep_duration_pairs_starts_and_ends(tmp_path: Path) -> None:
 def test_working_memory_roundtrip(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     clock = FrozenClock(now)
-    db = Database(tmp_path / "x.db", clock)
-    db.init_schema()
+    backend = Database(tmp_path / "x.db", clock)
+    backend.init_schema()
+    family = backend.get_or_create_family(GROUP_ID)
+    db = FamilyRepository(backend, family.id)
     for i in range(6):
         clock.set(now + timedelta(seconds=i))
         db.append_working_memory(1, "user", f"msg {i}")
@@ -207,11 +222,13 @@ def test_working_memory_roundtrip(tmp_path: Path) -> None:
 def test_working_memory_trim(tmp_path: Path) -> None:
     now = datetime(2026, 5, 28, 14, 0, tzinfo=TZ)
     clock = FrozenClock(now)
-    db = Database(tmp_path / "x.db", clock)
-    db.init_schema()
+    backend = Database(tmp_path / "x.db", clock)
+    backend.init_schema()
+    family = backend.get_or_create_family(GROUP_ID)
+    db = FamilyRepository(backend, family.id)
     for i in range(10):
         clock.set(now + timedelta(seconds=i))
         db.append_working_memory(1, "user", "x" * 100)
     db.trim_working_memory(1, max_chars=350)
-    rows = db._conn.execute("SELECT COUNT(*) FROM working_memory WHERE chat_id = 1").fetchone()
+    rows = backend._conn.execute("SELECT COUNT(*) FROM working_memory WHERE chat_id = 1").fetchone()
     assert rows[0] == 3
